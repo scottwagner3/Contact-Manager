@@ -1,5 +1,5 @@
 # Testing and acceptance criteria
-No tests have been run yet. Use synthetic fixtures and automated tests at each milestone. Every R001–R155 rule must have positive, negative, ambiguity, preservation and configurable-mode cases as relevant. Map each functional and architecture requirement to an acceptance test or documented manual verification. Test approval gates, decline, skip, edits, bulk conflicts, confidence evidence, review queue, search, settings persistence, full undo and reanalysis. Migration-only must never run optional cleanup.
+See [PROGRESS.md](PROGRESS.md) for executed milestone 1 checks. Use synthetic fixtures and automated tests at each milestone. Every R001–R155 rule must have positive, negative, ambiguity, preservation and configurable-mode cases as relevant. Map each functional and architecture requirement to an acceptance test or documented manual verification. Test approval gates, decline, skip, edits, bulk conflicts, confidence evidence, review queue, search, settings persistence, full undo and reanalysis. Migration-only must never run optional cleanup.
 
 ## Mandatory integrity gates
 - Verify original backup byte-for-byte via SHA-256 before mutations.

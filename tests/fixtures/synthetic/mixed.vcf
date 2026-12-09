@@ -1,0 +1,31 @@
+BEGIN:VCARD
+VERSION:2.1
+N:Example;René;;;
+FN;CHARSET=ISO-8859-1;ENCODING=QUOTED-PRINTABLE:Ren=E9 Example
+TEL;HOME;VOICE:+1-202-555-0103
+UID:fixture-duplicate
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+N:Example;Avery;;;
+FN:Avery Example
+item1.EMAIL;TYPE=INTERNET:avery@example.invalid
+item1.X-ABLabel:Synthetic label
+TEL;TYPE=HOME,VOICE:+1-202-555-0104
+TEL;TYPE=WORK:+1-202-555-0105
+UID:fixture-duplicate
+NOTE:Line one\nLine two\, with a comma\; and a semicolon.
+ This continuation is folded.
+X-FIXTURE;X-ORIGIN="test;data":opaque
+CATEGORIES:Fixtures,Test Group
+PHOTO;ENCODING=b;TYPE=PNG:iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1Pe
+ AAAADElEQVR4nGNQCnUBAAFYALwPfVu4AAAAAElFTkSuQmCC
+END:VCARD
+BEGIN:VCARD
+VERSION:4.0
+KIND:group
+FN:Synthetic Team
+MEMBER:urn:uuid:00000000-0000-4000-8000-000000000001
+BDAY:--0425
+PHOTO:https://example.invalid/photo.png
+END:VCARD
