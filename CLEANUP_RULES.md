@@ -196,3 +196,6 @@ A = automatically correct; P = recommend and request approval; M = flag for manu
 | R153 | M | Excessively long contact fields | Flag, never truncate silently. |
 | R154 | P | Duplicate single-value properties | Present conflicting values for selection. |
 | R155 | M | Unsupported destination properties | Warn based on selected source and destination; no silent deletion. |
+
+## Initial-release precedence
+INITIAL_RELEASE_SCOPE.md supersedes conflicting rule behavior for the initial release. Preserve all 155 original rule definitions as a long-term baseline. Apply only retained/simplified behaviors, including R054 local domain inference with approval, and record deferred behavior separately.
