@@ -25,3 +25,6 @@ Use standard Python libraries for CSV, checksums and safe file operations as app
 
 ## Competitor research leads
 vCard Editor (vcardeditor.com), Contacts Optimizer (MOBILedit), Contacts Toolkit, Contaxo, ContactKeeper. Prior research was preliminary; independently verify features and pricing before commercial decisions. Proposed differentiation: guided complete cleanup, reversible changes, local privacy and lossless spreadsheet workflow.
+
+## Approved scope revision
+INITIAL_RELEASE_SCOPE.md is authoritative for initial milestone deliverables. Implement only retained or simplified behavior, not all 155 full rules in milestone 3. Defer external lookups, telemetry, updater, advanced mapping and reconciliation, advanced profiles/dictionaries and other listed features. Planning estimate for streamlined initial application: 30–55 hours including testing/iteration; not measured Codex runtime or guaranteed credits. Future deferred features require approval.
