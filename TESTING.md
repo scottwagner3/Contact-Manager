@@ -18,3 +18,6 @@ Offline core; loopback isolation and hostile webpage requests; authentication/se
 
 ## Release gates
 All mandatory tests pass; no known critical vulnerabilities or unintended data-loss defects; both OS installers verified; real platform migration tests; backup, recovery, undo verified; dependency licences reviewed; user and technical docs completed. Record evidence and unresolved limitations. Block unsafe releases.
+
+## Initial-release acceptance overlay
+Apply INITIAL_RELEASE_SCOPE.md before creating tests or release gates. Test retained and simplified behavior, negative gates preventing deferred functionality, and all mandatory data integrity/security safeguards. Record full deferred requirements as deferred, not implemented. Do not require tests of unimplemented advanced functionality to pass for this scoped release; retain them as future acceptance criteria. Verify no external analytics, lookup or updater calls. Test stale workbook rejection, single active session, sequential undo and safe pairwise merging.
