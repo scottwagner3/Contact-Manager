@@ -1,0 +1,181 @@
+import hashlib
+import io
+import json
+import os
+import secrets
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing, redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from contact_manager import __main__ as cli, keys, storage
+from test_vcf_processing import FIXTURE, card
+
+
+class VaultTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.key = secrets.token_bytes(32)
+        self.vault = storage.Vault(self.directory / "vault", self.key)
+        self.vault.initialize()
+        self.source = self.directory / "synthetic.vcf"
+
+    def import_data(self, data):
+        self.source.write_bytes(data)
+        return self.vault.import_file(self.source)
+
+    def test_verified_original_and_exact_export_after_restart(self):
+        data = b"\xef\xbb\xbf" + FIXTURE.read_bytes().replace(b"\n", b"\r\n")
+        snapshot = self.import_data(data)
+        reopened = storage.Vault(self.vault.directory, self.key)
+        archive, original = reopened.original(snapshot.id)
+        self.assertEqual(original, data)
+        self.assertEqual(archive.sha256, hashlib.sha256(data).hexdigest())
+        self.assertRegex(archive.backup_name, r"^synthetic-backup-\d{8}T\d{6}Z\.vcf$")
+        self.assertEqual(reopened.inspect(snapshot.id), snapshot)
+        with self.assertRaisesRegex(storage.StorageError, "compatibility warnings"):
+            reopened.export(snapshot.id)
+        export = reopened.export(snapshot.id, acknowledge_warnings=True)
+        self.assertEqual(export.payload, data)
+        self.assertEqual(export.sha256, archive.sha256)
+        self.assertEqual(export.contact_ids, tuple(record.id for record in snapshot.records))
+
+    def test_duplicate_provider_ids_never_define_internal_identity_and_selection(self):
+        a = card(b"UID:duplicate", b"X-SYNTHETIC:one")
+        b = card(b"UID:duplicate", b"X-SYNTHETIC:two")
+        c = card(b"X-SYNTHETIC:three")
+        snapshot = self.import_data(a + b + c)
+        one, two, three = (record.id for record in snapshot.records)
+        self.assertEqual(len({one, two, three}), 3)
+        selected = self.vault.export(snapshot.id, selected=(three, one), acknowledge_warnings=True)
+        self.assertEqual(selected.payload, a + c)
+        self.assertEqual(selected.contact_ids, (one, three))
+        independent = self.import_data(a + b + c)
+        other = independent.records[0].id
+        self.assertNotIn(other, {one, two, three})
+        with self.assertRaisesRegex(storage.StorageError, "outside this import"):
+            self.vault.export(snapshot.id, selected=(other,), acknowledge_warnings=True)
+
+    def test_quarantined_input_can_be_recovered_but_never_exported(self):
+        data = card(b"NOTE:\xff") + b"BEGIN:VCARD\r\nFN:Truncated"
+        snapshot = self.import_data(data)
+        self.assertTrue(snapshot.issues)
+        self.assertEqual(self.vault.original(snapshot.id)[1], data)
+        with self.assertRaisesRegex(storage.StorageError, "integrity issues"):
+            self.vault.export(snapshot.id, acknowledge_warnings=True)
+
+    def test_verified_backup_survives_working_index_transaction_failure(self):
+        data = card()
+        self.source.write_bytes(data)
+        real_index = self.vault._index
+
+        def duplicate_records(session_id, report):
+            return real_index(session_id, report) * 2
+
+        with patch.object(self.vault, "_index", side_effect=duplicate_records):
+            with self.assertRaises(storage.StorageError):
+                self.vault.import_file(self.source)
+        ids = self.vault.backup_ids()
+        self.assertEqual(len(ids), 1)
+        self.assertEqual(self.vault.original(ids[0])[1], data)
+        with storage._database(self.vault.catalog, self.key, "ro") as connection:
+            self.assertEqual(connection.execute("SELECT * FROM imports").fetchall(), [])
+            self.assertEqual(connection.execute("SELECT * FROM records").fetchall(), [])
+
+    def test_failed_backup_verification_prevents_a_working_import(self):
+        self.source.write_bytes(card())
+        with patch.object(self.vault, "_read_archive", side_effect=storage.StorageError("verify failure")):
+            with self.assertRaisesRegex(storage.StorageError, "verify failure"):
+                self.vault.import_file(self.source)
+        self.assertEqual(self.vault.backup_ids(), ())
+        with storage._database(self.vault.catalog, self.key, "ro") as connection:
+            self.assertEqual(connection.execute("SELECT * FROM imports").fetchall(), [])
+
+    def test_disk_full_during_backup_and_export_does_not_publish_partial_file(self):
+        self.source.write_bytes(card())
+        with patch("contact_manager.storage._publish", side_effect=OSError(28, "full")):
+            with self.assertRaises(OSError):
+                self.vault.import_file(self.source)
+            output = self.directory / "result.vcf"
+            with self.assertRaises(storage.StorageError):
+                storage.write_download(output, card())
+        self.assertEqual(self.vault.backup_ids(), ())
+        self.assertFalse(output.exists())
+        self.assertFalse(list(self.directory.glob(".contact-export-*")))
+
+    def test_backup_digest_mismatch_blocks_original_and_export(self):
+        snapshot = self.import_data(card())
+        with storage._database(self.vault._archive_path(snapshot.id), self.key, "rw") as connection, connection:
+            connection.execute("UPDATE original SET payload = ?", (card(b"X-CUSTOM:changed"),))
+        for operation in (self.vault.original, self.vault.export):
+            with self.assertRaisesRegex(storage.StorageError, "SHA-256"):
+                operation(snapshot.id)
+
+    def test_index_mismatch_blocks_export_and_backup_stays_available(self):
+        snapshot = self.import_data(card())
+        with storage._database(self.vault.catalog, self.key, "rw") as connection, connection:
+            connection.execute("UPDATE records SET start = 5")
+        with self.assertRaisesRegex(storage.StorageError, "index"):
+            self.vault.export(snapshot.id)
+        self.assertEqual(self.vault.original(snapshot.id)[1], card())
+
+    def test_archives_remain_readable_with_recovery_code_after_catalog_is_lost(self):
+        snapshot = self.import_data(card())
+        self.vault.catalog.unlink()
+        with self.assertRaises(storage.StorageError):
+            self.vault.verify_key()
+        recovered = storage.Vault(self.vault.directory, keys.parse_code(self.key.hex()))
+        self.assertEqual(recovered.backup_ids(), (snapshot.id,))
+        self.assertEqual(recovered.original(snapshot.id)[1], card())
+        self.assertFalse(self.vault.catalog.exists())
+
+    def test_backup_is_ciphertext_and_wrong_key_never_overwrites_existing_vault(self):
+        snapshot = self.import_data(card())
+        archive = self.vault._archive_path(snapshot.id)
+        self.assertFalse(archive.read_bytes().startswith(b"SQLite format 3\0"))
+        self.assertNotIn(b"Synthetic Example", archive.read_bytes())
+        with closing(sqlite3.connect(archive)) as plain, self.assertRaises(sqlite3.DatabaseError):
+            plain.execute("SELECT payload FROM original").fetchone()
+        wrong_key = storage.Vault(self.vault.directory, secrets.token_bytes(32))
+        with self.assertRaises(storage.StorageError):
+            wrong_key.original(snapshot.id)
+        with self.assertRaises(storage.StorageError):
+            wrong_key.initialize()
+        self.assertEqual(self.vault.original(snapshot.id)[1], card())
+
+    def test_cli_workflow_download_never_overwrites(self):
+        self.source.write_bytes(card())
+        output = self.directory / "result.vcf"
+        arguments = ["--vault", str(self.vault.directory), "--recovery"]
+        with patch("contact_manager.keys.prompt_code", return_value=self.key), redirect_stderr(io.StringIO()):
+            with redirect_stdout(io.StringIO()) as summary:
+                self.assertEqual(cli.main([*arguments, "import", str(self.source)]), 0)
+            session = json.loads(summary.getvalue())["session"]
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main([*arguments, "export", session, "--out", str(output)]), 0)
+                self.assertEqual(cli.main([*arguments, "backup", session, "--out", str(output)]), 1)
+        self.assertEqual(output.read_bytes(), card())
+
+
+class KeyTests(unittest.TestCase):
+    def test_recovery_code_requires_exact_hex_length(self):
+        key = secrets.token_bytes(32)
+        self.assertEqual(keys.parse_code(key.hex()), key)
+        for invalid in (key.hex()[:-1], " " + key.hex(), "@" * 64):
+            with self.assertRaises(keys.KeyError):
+                keys.parse_code(invalid)
+
+    def test_native_backend_persists_and_retrieves_key_when_available(self):
+        if not keys.native_available():
+            self.skipTest("macOS Keychain or Windows Credential Manager required")
+        # Probe native API in CI only with an isolated macOS keychain set up by the workflow.
+        if os.name != "nt" and not os.environ.get("CONTACT_MANAGER_TEST_KEYCHAIN"):
+            self.skipTest("No isolated test Keychain was supplied")
+        backend = keys._backend()
+        path = Path(tempfile.gettempdir()) / str(secrets.token_hex(12))
+        self.addCleanup(backend.delete_password, keys._SERVICE, keys._account(path))
+        key = secrets.token_bytes(32)
+        keys.enroll(path, key)
+        self.assertEqual(keys.load(path), key)

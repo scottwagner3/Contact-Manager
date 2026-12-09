@@ -1,0 +1,309 @@
+"""Encrypted VCF originals and a transactional, provider-independent contact index."""
+
+import hashlib
+import os
+import re
+import stat
+import tempfile
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from functools import lru_cache
+from pathlib import Path
+
+from . import vcf
+
+CATALOG = "workspace.sqlite3"
+ORIGINALS = "originals"
+_SQLCIPHER = "4.21.0 community"
+_OPENSSL = re.compile(r"OpenSSL 3\.5\.10(?:\s|$)")
+
+
+class StorageError(ValueError):
+    """An operation failed without exposing paths, contact values, or keys."""
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+@lru_cache(maxsize=1)
+def _engine():
+    try:
+        from sqlcipher3 import dbapi2
+    except ImportError:
+        raise StorageError("The audited SQLCipher build is required.") from None
+    with _close(dbapi2.connect(":memory:")) as probe:
+        probe.execute("PRAGMA key = 'version-check'")
+        version = probe.execute("PRAGMA cipher_version").fetchone()
+        provider = probe.execute("PRAGMA cipher_provider_version").fetchone()
+    if version != (_SQLCIPHER,) or not provider or not _OPENSSL.match(provider[0]):
+        raise StorageError("Storage requires SQLCipher 4.21.0 Community and OpenSSL 3.5.10.")
+    return dbapi2
+
+
+@contextmanager
+def _close(connection):
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
+@contextmanager
+def _database(path: Path, key: bytes, mode: str):
+    dbapi = _engine()
+    if len(key) != 32:
+        raise StorageError("A 256-bit vault key is required.")
+    try:
+        with _close(dbapi.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True)) as connection:
+            # SQLite PRAGMAs do not accept bind parameters. Key material is hex from bytes.
+            connection.execute(f"""PRAGMA key = "x'{key.hex()}'" """)
+            connection.execute("PRAGMA temp_store = MEMORY")
+            connection.execute("PRAGMA trusted_schema = OFF")
+            connection.execute("PRAGMA foreign_keys = ON")
+            if mode != "ro":
+                connection.execute("PRAGMA synchronous = EXTRA")
+            # Authenticate before any write, including schema changes.
+            connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            yield connection
+    except dbapi.Error:
+        raise StorageError("Could not open or update the encrypted database. Check the vault key and disk state.") from None
+
+
+def _sync_directory(directory: Path) -> None:
+    if os.name != "nt":
+        descriptor = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
+def _publish(temporary: Path, destination: Path) -> None:
+    # A hard link publishes the complete file atomically and fails if it exists.
+    os.link(temporary, destination)
+    _sync_directory(destination.parent)
+
+
+def write_download(destination: Path, payload: bytes) -> None:
+    """Write a user-requested plaintext file without replacing an existing path."""
+    try:
+        with tempfile.TemporaryDirectory(prefix=".contact-export-", dir=destination.parent) as directory:
+            temporary = Path(directory) / "download"
+            with temporary.open("xb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            with temporary.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != _digest(payload):
+                    raise StorageError("The staged download failed SHA-256 verification.")
+            _publish(temporary, destination)
+    except FileExistsError:
+        raise StorageError("The destination already exists.") from None
+    except OSError:
+        raise StorageError("Could not write the download. Check free space and destination permissions.") from None
+
+
+def _session_id(value: str) -> str:
+    try:
+        return str(uuid.UUID(value))
+    except (ValueError, AttributeError):
+        raise StorageError("Invalid session or contact identifier.") from None
+
+
+@dataclass(frozen=True, slots=True)
+class Record:
+    id: str
+    card: vcf.Card
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    id: str
+    filename: str
+    imported_at: str
+    sha256: str
+    records: tuple[Record, ...]
+    issues: tuple[vcf.Issue, ...]
+
+    @property
+    def backup_name(self) -> str:
+        timestamp = datetime.fromisoformat(self.imported_at).strftime("%Y%m%dT%H%M%SZ")
+        stem = Path(self.filename).stem
+        safe = re.sub(r"[^a-zA-Z0-9_. -]", "_", stem).strip(" .")[:90] or "contacts"
+        return f"{safe}-backup-{timestamp}.vcf"
+
+
+@dataclass(frozen=True, slots=True)
+class Export:
+    payload: bytes
+    contact_ids: tuple[str, ...]
+    sha256: str
+    warnings: tuple[vcf.Issue, ...]
+
+
+class Vault:
+    def __init__(self, directory: Path, key: bytes) -> None:
+        self.directory = directory.resolve()
+        self.key = key
+        self.catalog = self.directory / CATALOG
+        self.originals = self.directory / ORIGINALS
+
+    def initialize(self) -> None:
+        _engine()
+        if len(self.key) != 32:
+            raise StorageError("A 256-bit vault key is required.")
+        try:
+            self.directory.mkdir(mode=0o700)
+        except FileExistsError:
+            raise StorageError("The vault path already exists.") from None
+        # Build the schema transactionally before publishing its filename.
+        self.originals.mkdir(mode=0o700)
+        with tempfile.TemporaryDirectory(prefix=".setup-", dir=self.directory) as directory:
+            temporary = Path(directory) / CATALOG
+            with _database(temporary, self.key, "rwc") as connection, connection:
+                connection.executescript("""
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE vault (version INTEGER NOT NULL CHECK (version = 1));
+                    INSERT INTO vault VALUES (1);
+                    CREATE TABLE imports (
+                        id TEXT PRIMARY KEY, filename TEXT NOT NULL,
+                        imported_at TEXT NOT NULL, digest TEXT NOT NULL
+                    );
+                    CREATE TABLE records (
+                        session_id TEXT NOT NULL REFERENCES imports(id),
+                        ordinal INTEGER NOT NULL, id TEXT NOT NULL UNIQUE,
+                        start INTEGER NOT NULL, end INTEGER NOT NULL,
+                        PRIMARY KEY (session_id, ordinal)
+                    );
+                """)
+            _publish(temporary, self.catalog)
+
+    def _private(self) -> None:
+        if not self.directory.is_dir():
+            raise StorageError("The vault directory does not exist.")
+        if os.name != "nt" and stat.S_IMODE(self.directory.stat().st_mode) & 0o077:
+            raise StorageError("The vault directory must be private to the current account.")
+
+    def verify_key(self) -> None:
+        self._private()
+        with _database(self.catalog, self.key, "ro") as connection:
+            if connection.execute("SELECT version FROM vault").fetchall() != [(1,)]:
+                raise StorageError("Unsupported vault format.")
+
+    def _archive_path(self, session_id: str) -> Path:
+        return self.originals / f"{_session_id(session_id)}.sqlite3"
+
+    def _read_archive(self, path: Path) -> tuple[str, str, str, str, bytes]:
+        with _database(path, self.key, "ro") as connection:
+            rows = connection.execute(
+                "SELECT id, filename, imported_at, digest, length(payload) FROM original"
+            ).fetchmany(2)
+            if len(rows) != 1 or not 0 <= rows[0][4] <= vcf.MAX_FILE_BYTES:
+                raise StorageError("The encrypted original backup has invalid metadata.")
+            session_id, filename, imported_at, digest, _ = rows[0]
+            payload = connection.execute("SELECT payload FROM original").fetchone()[0]
+        if not isinstance(payload, bytes) or _digest(payload) != digest:
+            raise StorageError("The encrypted original backup failed SHA-256 verification.")
+        return session_id, filename, imported_at, digest, payload
+
+    def _backup(self, session_id: str, filename: str, imported_at: str, digest: str, data: bytes) -> None:
+        with tempfile.TemporaryDirectory(prefix=".import-", dir=self.originals) as directory:
+            temporary = Path(directory) / "original.sqlite3"
+            expected = session_id, filename, imported_at, digest, data
+            with _database(temporary, self.key, "rwc") as connection, connection:
+                connection.execute(
+                    """CREATE TABLE original (id TEXT PRIMARY KEY, filename TEXT NOT NULL,
+                       imported_at TEXT NOT NULL, digest TEXT NOT NULL, payload BLOB NOT NULL)"""
+                )
+                connection.execute("INSERT INTO original VALUES (?, ?, ?, ?, ?)", expected)
+            if self._read_archive(temporary) != expected:
+                raise StorageError("The encrypted original backup failed read-back verification.")
+            _publish(temporary, self._archive_path(session_id))
+
+    @staticmethod
+    def _index(session_id: str, inspection: vcf.Inspection) -> tuple[Record, ...]:
+        namespace = uuid.UUID(session_id)
+        return tuple(
+            Record(str(uuid.uuid5(namespace, str(ordinal))), card)
+            for ordinal, card in enumerate(inspection.cards)
+        )
+
+    def import_file(self, source: Path) -> Snapshot:
+        self.verify_key()
+        if source.suffix.lower() not in {".vcf", ".vcard"} or not source.is_file():
+            raise StorageError("Choose a regular .vcf or .vcard file.")
+        with source.open("rb") as stream:
+            data = stream.read(vcf.MAX_FILE_BYTES + 1)
+        if len(data) > vcf.MAX_FILE_BYTES:
+            raise StorageError("The VCF exceeds the import size limit.")
+        session_id = str(uuid.uuid4())
+        timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        digest = _digest(data)
+        self._backup(session_id, source.name, timestamp, digest, data)
+        inspection = vcf.inspect(data)
+        records = self._index(session_id, inspection)
+        with _database(self.catalog, self.key, "rw") as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("INSERT INTO imports VALUES (?, ?, ?, ?)", (session_id, source.name, timestamp, digest))
+            connection.executemany(
+                "INSERT INTO records VALUES (?, ?, ?, ?, ?)",
+                [(session_id, n, record.id, record.card.start, record.card.end) for n, record in enumerate(records)],
+            )
+        return Snapshot(session_id, source.name, timestamp, digest, records, inspection.issues)
+
+    def backup_ids(self) -> tuple[str, ...]:
+        self._private()
+        # Separate originals remain discoverable even after catalog loss.
+        return tuple(
+            path.stem for path in sorted(self.originals.glob("*.sqlite3"))
+            if re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", path.stem)
+        )
+
+    def original(self, session_id: str) -> tuple[Snapshot, bytes]:
+        self._private()
+        normalized = _session_id(session_id)
+        stored_id, filename, timestamp, digest, data = self._read_archive(self._archive_path(normalized))
+        if normalized != stored_id:
+            raise StorageError("The encrypted backup does not match the requested session.")
+        return Snapshot(normalized, filename, timestamp, digest, (), ()), data
+
+    def _session(self, session_id: str) -> tuple[Snapshot, bytes]:
+        archived, data = self.original(session_id)
+        inspection = vcf.inspect(data)
+        indexed = self._index(archived.id, inspection)
+        with _database(self.catalog, self.key, "ro") as connection:
+            session = connection.execute(
+                "SELECT filename, imported_at, digest FROM imports WHERE id = ?", (archived.id,)
+            ).fetchone()
+            rows = connection.execute(
+                "SELECT id, start, end FROM records WHERE session_id = ? ORDER BY ordinal", (archived.id,)
+            ).fetchall()
+        if session != (archived.filename, archived.imported_at, archived.sha256) or rows != [
+            (record.id, record.card.start, record.card.end) for record in indexed
+        ]:
+            raise StorageError("The working index does not match the verified original backup.")
+        return Snapshot(
+            archived.id, archived.filename, archived.imported_at, archived.sha256, indexed, inspection.issues
+        ), data
+
+    def inspect(self, session_id: str) -> Snapshot:
+        return self._session(session_id)[0]
+
+    def export(self, session_id: str, *, selected: tuple[str, ...] = (),
+               acknowledge_warnings: bool = False) -> Export:
+        snapshot, data = self._session(session_id)
+        if not snapshot.records or any(issue.blocking for issue in snapshot.issues):
+            raise StorageError("Unresolved VCF integrity issues block export. The original backup is available.")
+        if snapshot.issues and not acknowledge_warnings:
+            raise StorageError("Review the VCF compatibility warnings before exporting.")
+        wanted = {_session_id(value) for value in selected}
+        records = tuple(record for record in snapshot.records if not wanted or record.id in wanted)
+        if wanted and len(records) != len(wanted):
+            raise StorageError("The selection contains contacts outside this import.")
+        pieces = (data,) if not wanted else tuple(data[record.card.start:record.card.end] for record in records)
+        payload = b"".join(pieces)
+        vcf.verify_reimport(payload, pieces, tuple(record.card for record in records))
+        return Export(payload, tuple(record.id for record in records), _digest(payload), snapshot.issues)

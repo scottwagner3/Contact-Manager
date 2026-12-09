@@ -247,3 +247,6 @@ __marimo__/
 # Frontend dependencies and build artifacts
 node_modules/
 /frontend/dist/
+
+# Verified native dependency source cache
+/.native-sources/
