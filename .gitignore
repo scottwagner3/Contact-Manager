@@ -221,3 +221,29 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Contact inputs, exports, local state, backups and credentials
+*.[vV][cC][fF]
+*.[vV][cC][aA][rR][dD]
+*.[cC][sS][vV]
+*.[xX][lL][sS]*
+*.db
+*.db-*
+*.sqlite*
+*.sqlcipher*
+*.bak
+*.backup
+*.key
+*.pem
+*.pfx
+*.p12
+.env.*
+/data/
+/backups/
+/exports/
+/secrets/
+!/tests/fixtures/synthetic/*.vcf
+
+# Frontend dependencies and build artifacts
+node_modules/
+/frontend/dist/
