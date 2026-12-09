@@ -29,6 +29,8 @@ Planning baseline: 155 cleanup rules + 122 functional requirements + 32 technica
 | Registry advisory scans | npm audit and pip-audit returned zero package advisories. Native crypto version review found the OpenSSL issue above. |
 | Windows/macOS and external formats | CI matrix configured. Platform jobs, standalone installers, OS key stores and real provider imports/exports have not been verified in this workspace. |
 
+GitHub Actions run 48353040286 stopped before scheduling jobs because YAML parsed the trailing colon in `--only-binary=:all:` as a mapping delimiter. The workflow now uses a block scalar for that command. The matrix, wheel-only and hash checks, and test and audit commands are preserved.
+
 ### Recommended next steps
 
 1. Review milestone 1 and verify the Windows and macOS CI jobs. Review the chosen Python and frontend dependencies and the SQLCipher/OpenSSL finding.
