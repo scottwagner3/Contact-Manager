@@ -138,3 +138,6 @@ Approved selections, consolidated from the planning conversation. The 155 cleanu
 
 ## Workflow notes
 Start with source and destination selection (iCloud, Outlook, Google Contacts, Android/generic, unknown detection where possible), intended operation (cleanup, migration only, or both), import, verified backup, source inspection. Cleanup mode scans, applies safe rules, presents review queues, supports manual editing and spreadsheet round-trip, then compatibility checks and export. Migration-only bypasses optional cleanup. Inspect actual file regardless of selected source. Platform support must be established by testing; Outlook product variants may require alternative formats. CSV is raw original values, not an Excel-style report; escape delimiters correctly and address spreadsheet formula injection without silently altering raw data (warn and document safe opening). A standalone spreadsheet lacks original VCF-only data; disclose this. Preserve unknown properties and avoid truncating values beyond Excel limits; warn and keep originals internally.
+
+## Initial-release precedence
+INITIAL_RELEASE_SCOPE.md supersedes conflicting baseline requirements for the initial release. This file retains the original 122 functional requirements as a long-term baseline. Refer to the scope overlay for exact affected IDs and simplified behaviors.
