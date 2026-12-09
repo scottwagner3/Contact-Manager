@@ -1,0 +1,2 @@
+# Progress
+Planning baseline: 155 cleanup rules + 122 functional requirements + 32 technical requirements = 309. Testing criteria and safeguards additional. Documentation-only initial state. No app code, dependency audit, platform tests or security tests completed. Next: milestone 1 foundation. Track requirement IDs, milestone status, test evidence, decisions, blockers and known limitations here. Do not mark requirements implemented based solely on documentation.
