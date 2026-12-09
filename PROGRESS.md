@@ -31,6 +31,8 @@ Planning baseline: 155 cleanup rules + 122 functional requirements + 32 technica
 
 GitHub Actions run 48353040286 stopped before scheduling jobs because YAML parsed the trailing colon in `--only-binary=:all:` as a mapping delimiter. The workflow now uses a block scalar for that command. The matrix, wheel-only and hash checks, and test and audit commands are preserved.
 
+In pull request run 48406852749, Linux and Windows passed. GitHub cancelled the macOS ARM64 job before assigning a runner and reported a capacity constraint. The macOS CI job now targets the standard macOS 26 Intel runner with the same build and tests. Apple Silicon still requires platform validation.
+
 ### Recommended next steps
 
 1. Review milestone 1 and verify the Windows and macOS CI jobs. Review the chosen Python and frontend dependencies and the SQLCipher/OpenSSL finding.
