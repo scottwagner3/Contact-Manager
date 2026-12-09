@@ -12,3 +12,6 @@ Private project for a privacy-focused cross-platform contact cleanup, migration 
 
 ## Status
 Planning documentation only; no application has been implemented or tested. Do not import real contacts into development or commit them to GitHub. No proprietary code licence is granted. Third-party licences must be reviewed.
+
+## Initial release scope
+[INITIAL_RELEASE_SCOPE.md](INITIAL_RELEASE_SCOPE.md) records the approved 21 deferrals and one included feature. It overrides conflicting baseline requirements for the first release; the full 309 requirements remain as the long-term baseline.
