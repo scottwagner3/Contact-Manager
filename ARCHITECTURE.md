@@ -39,3 +39,6 @@ Use stable internal contact and property IDs, source record bytes and structured
 
 ## Open technical decisions
 Select and pin compatible dependency versions; test SQLCipher Python bindings, packaging, key lifecycle, backup portability, platform-specific import/export formats, safe spreadsheet field mapping, and future runtime portability. Do not silently downgrade encryption. Outlook variants may not support bulk VCF import/export; verify actual supported workflows. No security guarantees until tested.
+
+## Initial-release precedence
+INITIAL_RELEASE_SCOPE.md governs implementation scope. Do not build network analytics, online lookup or updater services initially. Retain offline core, encrypted storage, backup verification, secure local server, and signed release requirements for distributed builds. Other architecture safeguards remain mandatory.
