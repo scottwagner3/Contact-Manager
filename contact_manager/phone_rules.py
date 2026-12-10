@@ -12,7 +12,7 @@ from .contact_fields import Entry, duplicates, entries, finding, labeled_notes, 
 from .vcf import Card
 
 _MAIN = re.compile(r"\+?(?:[0-9]|[0-9(][0-9 .()\-]*[0-9)])")
-_VANITY = re.compile(r"\+?[0-9(][0-9 .()\-]*[A-Za-z]{2,}[A-Za-z0-9-]*")
+_VANITY = re.compile(r"\+?[0-9(][0-9 .()\-]*[A-Za-z]{2}[A-Za-z0-9-]*")
 _EXTENSION = re.compile(r"(?:[ ]*(?:ext\.?|x|#)[ ]*|;ext=)([0-9]{1,20})$", re.I)
 _SEPARATOR = re.compile(r"\s*[,;\n]\s*| +/ +")
 _FOREIGN_ALIASES = {"UNITED KINGDOM": "GB", "UK": "GB", "FRANCE": "FR", "GERMANY": "DE",
@@ -154,7 +154,7 @@ def _segments(raw: str) -> tuple[str, ...]:
 
 def _vanity(raw: str, region: str | None) -> str | None:
     text = raw.strip(" ")
-    if not _VANITY.fullmatch(text):
+    if len(text) > 250 or not _VANITY.fullmatch(text):
         return None
     converted = phone.convert_alpha_characters_in_number(text)
     dial = dial_string(converted)

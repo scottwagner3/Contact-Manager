@@ -55,6 +55,9 @@ class PhoneTests(FieldRulesTest):
         uk = phone.build_rules(region="GB")
         self.proposal(uk, "R011", ["+44 20 7946 0958"], "TEL:020 7946 0958", mode=Mode.APPROVAL)
         self.manual(uk, "R011", "TEL:020 7946 0958", "ADR:;;;;;;Canada")
+        self.proposal(phone.build_rules(region="GB"), "R011", ["+44 20 7946 0958"],
+                      "TEL:020 7946 0958", "ADR:;;12 Sample St;Synthetic Town;;12345;United Kingdom",
+                      mode=Mode.APPROVAL)
 
     def test_r012_international_format_preserves_code_digits_and_uri(self):
         self.proposal(self.rules, "R012", ["+1 306 555 0123"], "TEL:+1-(306)-555-0123")
@@ -100,6 +103,7 @@ class PhoneTests(FieldRulesTest):
         self.proposal(self.rules, "R022", ["+1 202 555-0165"], "TEL:+1 202 555-01OK", mode=Mode.APPROVAL)
         self.proposal(self.rules, "R022", ["+44 20 7946 0364"], "TEL:+44 20 7946 0DOG", mode=Mode.APPROVAL)
         self.absent(self.rules, "R022", "TEL:phone on weekends")
+        self.absent(self.rules, "R022", "TEL:1" + "A" * 4000 + "!")
 
     def test_r021_r120_labels_and_r024_empty_contact(self):
         change, = scan(self.rules, "R021", "TEL;TYPE=mobile,Custom:+12025550123")[0].evidence.changes

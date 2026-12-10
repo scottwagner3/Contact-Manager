@@ -154,6 +154,8 @@ def phone_country_evidence(card: Card) -> set[str]:
         if token:
             code = country_code(token)
             evidence.add(code or token.upper())
+            if not code:
+                continue  # Other countries can also use five-digit postal codes.
         # Keep independent signals even when they contradict the declared country.
         for country in _COUNTRIES:
             if region_code(parts[REGION], country) or postal(parts[POSTAL], country):
