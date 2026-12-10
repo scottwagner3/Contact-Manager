@@ -64,9 +64,9 @@ def dial_string(text: str) -> DialString | None:
     return DialString(body, match[1] if match else "", match[0] if match else "", uri)
 
 
-def _parse(value: str, region: str | None = None):
+def _parse(value: str, region: str | None = None, *, keep_raw_input: bool = False):
     try:
-        return phone.parse(value, region)
+        return phone.parse(value, region, keep_raw_input=keep_raw_input)
     except phone.NumberParseException:
         return None
 
@@ -90,9 +90,28 @@ def _explicit(dial: DialString):
 def _national(dial: DialString, region: str | None):
     if not region:
         return None
-    number = _parse(dial.body, region)
-    if number and phone.is_valid_number_for_region(number, region):
+    number = _parse(dial.body, region, keep_raw_input=True)
+    if (not number or not phone.is_valid_number_for_region(number, region)
+            or number.extension or number.preferred_domestic_carrier_code):
+        return None
+    source = number.country_code_source
+    if source == phone.CountryCodeSource.FROM_NUMBER_WITHOUT_PLUS_SIGN:
+        if phone.format_number(number, phone.PhoneNumberFormat.E164)[1:] == dial.digits:
+            return number
+        return None
+    if source != phone.CountryCodeSource.FROM_DEFAULT_COUNTRY:
+        return None
+    significant = phone.national_significant_number(number)
+    if dial.digits == significant:
         return number
+    metadata = phone.PhoneMetadata.metadata_for_region(region)
+    trunk = metadata.national_prefix if metadata else None
+    # Parsing can strip more than a trunk prefix. Only accept a literal trunk
+    # plus the unchanged significant digits, confirmed by national formatting.
+    if trunk and re.fullmatch(r"[0-9]+", trunk) and dial.digits == trunk + significant:
+        formatted = phone.format_number(number, phone.PhoneNumberFormat.NATIONAL)
+        if re.sub(r"[^0-9]", "", formatted) == dial.digits:
+            return number
     return None
 
 
@@ -103,7 +122,8 @@ def _nanp(dial: DialString, *, geographic: bool = True):
     elif len(digits) != 11 or not digits.startswith("1"):
         return None
     number = _parse("+" + digits)
-    if not number or not phone.is_valid_number(number):
+    if (not number or not phone.is_valid_number(number)
+            or phone.format_number(number, phone.PhoneNumberFormat.E164)[1:] != digits):
         return None
     if not geographic:
         return number
@@ -131,6 +151,7 @@ class PhoneEntry:
     recommended: phone.PhoneNumber | None
     combined: tuple[str, ...]
     vanity: str | None
+    vanity_like: bool
     dialing_prefix: bool
     has_region: bool
 
@@ -152,18 +173,46 @@ def _segments(raw: str) -> tuple[str, ...]:
     return ()
 
 
-def _vanity(raw: str, region: str | None) -> str | None:
+def _has_dialing_prefix(dial: DialString, international_prefix: re.Pattern[str] | None) -> bool:
+    return not dial.body.startswith("+") and (
+        dial.dialing_prefix or bool(international_prefix and international_prefix.match(dial.digits))
+    )
+
+
+def _vanity(raw: str, regions: set[str], region: str | None,
+            international_prefix: re.Pattern[str] | None) -> tuple[bool, str | None]:
     text = raw.strip(" ")
-    if len(text) > 250 or not _VANITY.fullmatch(text):
-        return None
-    converted = phone.convert_alpha_characters_in_number(text)
-    dial = dial_string(converted)
-    if dial and (_explicit(dial) or (
-        not dial.dialing_prefix and not dial.body.startswith("+")
-        and (_nanp(dial, geographic=False) or _national(dial, region))
-    )):
-        return converted
-    return None
+    if len(text) > 250:
+        return False, None
+    uri = text[:4].lower() == "tel:"
+    value = text[4:] if uri else text
+    extension = _EXTENSION.search(value)
+    body, suffix = (value[:extension.start()], extension[0]) if extension else (value, "")
+    if not _VANITY.match(body):
+        return False, None
+    if uri or not _VANITY.fullmatch(body) or (
+        suffix and (suffix.lstrip().startswith("#") or (body[-1].isalpha() and suffix[0].isalpha()))
+    ):
+        return True, None
+    converted = phone.convert_alpha_characters_in_number(body)
+    # Conversion may change only ASCII letters, one keypad digit per letter.
+    if len(converted) != len(body) or any(
+        after not in "0123456789" if before.isalpha() else after != before
+        for before, after in zip(body, converted, strict=True)
+    ):
+        return True, None
+    candidate = converted + suffix
+    dial = dial_string(candidate)
+    if (not dial or dial.body != converted or dial.suffix != suffix
+            or dial.extension != (extension[1] if extension else "") or _has_dialing_prefix(dial, international_prefix)):
+        return True, None
+    if dial.body.startswith("+"):
+        valid = _explicit(dial)
+    elif region:
+        valid = _national(dial, region)
+    else:
+        valid = _nanp(dial, geographic=False) if not regions else None
+    return True, candidate if valid else None
 
 
 def _context(card: Card, preferred_region: str | None) -> tuple[PhoneEntry, ...]:
@@ -179,9 +228,7 @@ def _context(card: Card, preferred_region: str | None) -> tuple[PhoneEntry, ...]
             continue
         dial = dial_string(entry.text)
         explicit = _explicit(dial) if dial else None
-        dialing_prefix = bool(dial and not dial.body.startswith("+") and (
-            dial.dialing_prefix or international_prefix and international_prefix.match(dial.digits)
-        ))
+        dialing_prefix = bool(dial and _has_dialing_prefix(dial, international_prefix))
         inferred = recommended = None
         if dial and not dial.body.startswith("+") and not dialing_prefix and not dial.uri:
             candidate = _nanp(dial)
@@ -190,8 +237,9 @@ def _context(card: Card, preferred_region: str | None) -> tuple[PhoneEntry, ...]
             elif not candidate:
                 recommended = _national(dial, region)
         combined = _segments(entry.text) if not dial else ()
-        vanity = _vanity(entry.text, region) if not dial and not combined else None
-        rows.append(PhoneEntry(entry, dial, explicit, inferred, recommended, combined, vanity,
+        vanity_like, vanity = (_vanity(entry.text, regions, region, international_prefix)
+                               if not dial and not combined else (False, None))
+        rows.append(PhoneEntry(entry, dial, explicit, inferred, recommended, combined, vanity, vanity_like,
                               dialing_prefix, bool(metadata)))
     return tuple(rows)
 
@@ -200,18 +248,26 @@ def _missing_code(rows, style):
     for row in rows:
         if not row.dial or row.dial.body.startswith("+") or row.dialing_prefix:
             continue
-        if row.inferred:
+        number = row.inferred or row.recommended
+        formatted = _format(number, row.dial, style) if number else None
+        checked = dial_string(formatted) if formatted else None
+        preserves_dialing = (
+            checked and checked.body.startswith("+")
+            and checked.digits == phone.format_number(number, phone.PhoneNumberFormat.E164)[1:]
+            and checked.extension == row.dial.extension and checked.suffix == row.dial.suffix
+        )
+        if not preserves_dialing:
+            yield finding("A country code cannot be added without resolving the dialed digits or country evidence.",
+                          fields=(row.entry.field,), confidence=Confidence.LOW)
+        elif row.inferred:
             yield finding(
                 "Bundled numbering metadata identifies a valid geographic NANP number with no conflicting country evidence.",
-                row.entry.edit(_format(row.inferred, row.dial, style)),
+                row.entry.edit(formatted),
             )
-        elif row.recommended:
-            yield finding("A single local country context supports an international number. Confirm the country code.",
-                          row.entry.edit(_format(row.recommended, row.dial, style)),
-                          minimum=Mode.APPROVAL, confidence=Confidence.MEDIUM)
         else:
-            yield finding("The country code cannot be inferred safely from the number and local country evidence.",
-                          fields=(row.entry.field,), confidence=Confidence.LOW)
+            yield finding("A single local country context supports an international number. Confirm the country code.",
+                          row.entry.edit(formatted),
+                          minimum=Mode.APPROVAL, confidence=Confidence.MEDIUM)
 
 
 def _formatting(rows, style):
@@ -267,11 +323,14 @@ def _alpha(rows):
         if row.vanity:
             yield finding("A vanity pattern can be converted with the standard telephone keypad mapping.",
                           row.entry.edit(row.vanity), confidence=Confidence.MEDIUM)
+        elif row.vanity_like:
+            yield finding("The vanity dialing sequence or extension cannot be verified safely.",
+                          fields=(row.entry.field,), confidence=Confidence.LOW)
 
 
 def _invalid(rows):
     for row in rows:
-        if not row.dial and not row.combined and not row.vanity:
+        if not row.dial and not row.combined and not row.vanity_like:
             yield finding("The phone field contains unsupported or non-telephone text.", fields=(row.entry.field,))
 
 

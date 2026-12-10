@@ -59,6 +59,17 @@ class PhoneTests(FieldRulesTest):
                       "TEL:020 7946 0958", "ADR:;;12 Sample St;Synthetic Town;;12345;United Kingdom",
                       mode=Mode.APPROVAL)
 
+    def test_r011_checks_trunk_prefixes_and_retains_extensions(self):
+        # UK drama range and the Australian fictional landline range.
+        uk = phone.build_rules(region="GB")
+        self.proposal(uk, "R011", ["+44 20 7946 0958 ext. 004"],
+                      "TEL:020 7946 0958 ext. 004", mode=Mode.APPROVAL)
+        self.proposal(uk, "R011", ["+44 20 7946 0958"], "TEL:44 20 7946 0958", mode=Mode.APPROVAL)
+        self.manual(uk, "R011", "TEL:18002 020 7946 0958 x004")
+        au = phone.build_rules(region="AU")
+        self.proposal(au, "R011", ["+61 2 5550 0123 x004"], "TEL:02 5550 0123 x004", mode=Mode.APPROVAL)
+        self.manual(au, "R011", "TEL:1831 2 5550 0123 x004")
+
     def test_r012_international_format_preserves_code_digits_and_uri(self):
         self.proposal(self.rules, "R012", ["+1 306 555 0123"], "TEL:+1-(306)-555-0123")
         self.proposal(self.rules, "R012", ["+44 20 7946 0958"], "TEL:+442079460958")
@@ -104,6 +115,19 @@ class PhoneTests(FieldRulesTest):
         self.proposal(self.rules, "R022", ["+44 20 7946 0364"], "TEL:+44 20 7946 0DOG", mode=Mode.APPROVAL)
         self.absent(self.rules, "R022", "TEL:phone on weekends")
         self.absent(self.rules, "R022", "TEL:1" + "A" * 4000 + "!")
+
+    def test_r022_preserves_extensions_and_reviews_dialing_modifiers(self):
+        self.proposal(self.rules, "R022", ["+1 202 555-0165 x004"], "TEL:+1 202 555-01OK x004",
+                      mode=Mode.APPROVAL)
+        uk = phone.build_rules(region="GB")
+        self.proposal(uk, "R022", ["020 7946 0364;ext=004"], "TEL:020 7946 0DOG;ext=004",
+                      mode=Mode.APPROVAL)
+        self.manual(uk, "R022", "TEL:18002 020 7946 0DOG")
+        self.manual(phone.build_rules(region="AU"), "R022", "TEL:1831 2 5550 01OK")
+        for text in ("+1 202 555-01OKx004", "+1 202 555-01OK#004",
+                     r"+1 202 555-01OK\,21", "tel:+1-202-555-01OK;isub=004"):
+            with self.subTest(text=text):
+                self.manual(self.rules, "R022", "TEL:" + text)
 
     def test_r021_r120_labels_and_r024_empty_contact(self):
         change, = scan(self.rules, "R021", "TEL;TYPE=mobile,Custom:+12025550123")[0].evidence.changes
@@ -202,8 +226,7 @@ class PostalTests(FieldRulesTest):
     def test_r060_r061_r062_r063_spacing_casing_suffix_and_direction(self):
         self.proposal(self.rules, "R060", [";;12 Example Street;Victoria;BC;V8V 1A1;Canada"],
                       "ADR:;;12  Example Street; Victoria ;BC;V8V 1A1;Canada")
-        self.proposal(self.rules, "R061", [";;12 Example ST;Victoria;BC;V8V 1A1;Canada"],
-                      "ADR:;;12 EXAMPLE ST;Victoria;BC;V8V 1A1;Canada")
+        self.manual(self.rules, "R061", "ADR:;;12 EXAMPLE ST;Victoria;BC;V8V 1A1;Canada")
         self.absent(self.rules, "R061", "ADR:;;12 ÉRABLE;MONTRÉAL;QC;H2X 1A1;Canada")
         self.proposal(self.rules, "R062", [";;12 Example CRT NW;Regina;SK;S4P 1A1;Canada"],
                       "ADR:;;12 Example Court NW;Regina;SK;S4P 1A1;Canada")
@@ -212,6 +235,18 @@ class PostalTests(FieldRulesTest):
         self.proposal(self.rules, "R063", [";;12 Example St NW;Boston;MA;02139;US"],
                       "ADR:;;12 Example St Northwest;Boston;MA;02139;US")
         self.absent(self.rules, "R063", "ADR:;;12 North St;Boston;MA;02139;US")
+
+    def test_r061_does_not_guess_acronyms_or_proper_name_casing(self):
+        self.manual(self.rules, "R061", "ADR:;;12 MCDONALD ST;NYC;NY;10001;US")
+        self.manual(self.rules, "R061", "ADR:;;12 NASA ST;UPPER EXAMPLE;MA;02139;US")
+        for address in (
+            "ADR:;;12 NYC ST;NYC;NY;10001;US",
+            "ADR:;;12 McDonald St;Example Town;ON;M5V 2T6;Canada",
+            "ADR:;;12 ÉRABLE ST;TŁĮCHǪ;NT;X0E 1A1;Canada",
+            "ADR;LANGUAGE=fr:;;12 EXEMPLE ST;EXEMPLE NORD;NB;E1A 1A1;Canada",
+        ):
+            with self.subTest(address=address):
+                self.absent(self.rules, "R061", address)
 
     def test_r064_r065_r066_r067_and_format_preferences(self):
         self.proposal(self.rules, "R064", [";;12 Example St;Victoria;BC;V8V 1A1;Canada"],

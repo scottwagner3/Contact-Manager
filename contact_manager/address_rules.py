@@ -200,13 +200,12 @@ def _street(value: str, country: str, style: Style, *, direction: bool = False) 
     return value[:start] + updated + value[end:]
 
 
-def _case(value: str) -> str:
-    if not (value.isupper() or value.islower()):
-        return value
-    # Preserve accents, hyphens, apostrophes and other potential language conventions.
-    if not re.fullmatch(r"[0-9A-Za-z ]+", value):
-        return value
-    return re.sub(r"[A-Za-z]{3,}", lambda token: token[0].capitalize(), value)
+def _needs_case_review(value: str) -> bool:
+    # Uniform input case alone cannot distinguish a proper spelling from an
+    # acronym or establish how a street or locality name should be capitalized.
+    return bool((value.isupper() or value.islower())
+                and re.fullmatch(r"[0-9A-Za-z ]+", value)
+                and re.search(r"[A-Za-z]{4,}", value))
 
 
 def _local_format(records, index, convert, reason):
@@ -234,11 +233,8 @@ def _capitalization(records):
         if any(key == "LANGUAGE" and value.lower().strip(b'"').split(b"-")[0] != b"en"
                for key, value in record.entry.prop.parameters):
             continue
-        before = record.parts[CITY]
-        after = _case(before)
-        if before != after:
-            yield finding("Uniform casing on a simple locality can be normalized without inferring a location.",
-                          record.edit(CITY, after))
+        city_needs_review = _needs_case_review(record.parts[CITY])
+        street_needs_review = False
         street = record.parts[STREET]
         if _CIVIC.fullmatch(street) and not _UNIT.fullmatch(street):
             # Preserve the street suffix and direction for their dedicated rules.
@@ -246,10 +242,10 @@ def _capitalization(records):
             trailing = 2 if parts[-1][0].rstrip(".").lower() in _COMPASS else 1
             suffix = parts[-trailing]
             if suffix[0].rstrip(".").lower() in _STREETS[record.country]:
-                prefix = street[:suffix.start()]
-                if _case(prefix) != prefix:
-                    yield finding("Uniform casing on a simple street name can be normalized.",
-                                  record.edit(STREET, _case(prefix) + street[suffix.start():]))
+                street_needs_review = _needs_case_review(street[:suffix.start()])
+        if city_needs_review or street_needs_review:
+            yield finding("Uniform casing may reflect an acronym, local convention, or distinctive spelling. Verify the street or locality name.",
+                          fields=(record.entry.field,), confidence=Confidence.LOW)
 
 
 def _issues(records, kind):
