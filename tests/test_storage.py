@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from contact_manager import __main__ as cli, keys, storage
+from test_name_rules import vcard
 from test_vcf_processing import FIXTURE, card
 
 
@@ -180,6 +181,49 @@ class VaultTests(unittest.TestCase):
                 self.assertEqual(cli.main([*arguments, "export", session, "--all", "--out", str(output)]), 0)
                 self.assertEqual(cli.main([*arguments, "backup", session, "--out", str(output)]), 1)
         self.assertEqual(output.read_bytes(), card())
+
+    def test_cleanup_scan_keeps_original_and_export_unchanged(self):
+        data = vcard("NORTH;AVERY;;;", "AVERY NORTH", "NOTE:Synthetic untouched metadata", "UID:sample")
+        snapshot = self.import_data(data)
+        archive = self.vault._archive_path(snapshot.id)
+        prior_files = (self.vault.catalog.read_bytes(), archive.read_bytes())
+        args = ["--vault", str(self.vault.directory), "--recovery", "scan", snapshot.id]
+        with patch.object(keys, "prompt_code", return_value=self.key):
+            with redirect_stdout(io.StringIO()) as first:
+                self.assertEqual(cli.main([*args, "--mode", "R001=P"]), 0)
+            with redirect_stdout(io.StringIO()) as second:
+                self.assertEqual(cli.main([*args, "--mode", "R001=P"]), 0)
+            self.assertEqual(first.getvalue(), second.getvalue())
+            self.assertNotIn("AVERY", first.getvalue())
+            self.assertNotIn("untouched metadata", first.getvalue())
+            header, *findings = [json.loads(line) for line in first.getvalue().splitlines()]
+            self.assertEqual(header["sha256"], snapshot.sha256)
+            self.assertEqual({item["mode"] for item in findings}, {"P"})
+            self.assertEqual({item["rule"] for item in findings}, {"R001"})
+            with redirect_stderr(io.StringIO()) as errors, redirect_stdout(io.StringIO()) as redirected:
+                self.assertEqual(cli.main([*args, "--show-values"]), 1)
+                self.assertIn("private terminal", errors.getvalue())
+                self.assertFalse(redirected.getvalue())
+            terminal = io.StringIO()
+            with patch.object(terminal, "isatty", return_value=True), redirect_stdout(terminal):
+                self.assertEqual(cli.main([*args, "--show-values"]), 0)
+            self.assertIn('"after": "Avery North"', terminal.getvalue())
+        self.assertEqual((self.vault.catalog.read_bytes(), archive.read_bytes()), prior_files)
+        self.assertEqual(self.vault.original(snapshot.id)[1], data)
+        self.assertEqual(self.vault.export(snapshot.id, selected=None).payload, data)
+
+    def test_cleanup_scan_checks_quarantine_and_verified_digest(self):
+        bad = self.import_data(vcard("North;Avery;;;", None))
+        good = self.import_data(vcard("NORTH;AVERY;;;", "AVERY NORTH"))
+        with storage._database(self.vault._archive_path(good.id), self.key, "rw") as connection, connection:
+            connection.execute("UPDATE original SET digest = ?", ("0" * 64,))
+        with patch.object(keys, "prompt_code", return_value=self.key):
+            for snapshot, message in ((bad, "integrity issues"), (good, "SHA-256")):
+                with self.subTest(message=message), redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as errors:
+                    args = ["--vault", str(self.vault.directory), "--recovery", "scan", snapshot.id]
+                    self.assertEqual(cli.main(args), 1)
+                    self.assertIn(message, errors.getvalue())
+                    self.assertFalse(output.getvalue())
 
 
 class KeyTests(unittest.TestCase):
