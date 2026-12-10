@@ -1,6 +1,9 @@
 name: Milestone 1 foundation
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 permissions:
   contents: read
@@ -22,16 +25,36 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
-      - name: Install wheel-only spike dependencies
+      - name: Install hash-checked Python dependencies
         run: |
-          python -m pip install --only-binary=:all: --require-hashes -r requirements-spikes.txt
+          python -m pip install --only-binary=:all: --require-hashes -r requirements-storage.txt
+      - name: Build verified native storage dependency
+        if: runner.os != 'Windows'
+        run: python tools/build_sqlcipher.py
+      - name: Build verified native storage dependency on Windows
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find VC\Auxiliary\Build\vcvars64.bat`) do call "%%i"
+          if errorlevel 1 exit /b 1
+          python tools\build_sqlcipher.py
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci --ignore-scripts
       - name: Type-check and build frontend
         working-directory: frontend
         run: npm run build
-      - name: Test the HTTP server, VCF fixtures and SQLCipher wheel
+      - name: Set up an isolated macOS test Keychain
+        if: runner.os == 'macOS'
+        run: |
+          keychain="$RUNNER_TEMP/contact-manager-test.keychain-db"
+          password=$(openssl rand -hex 24)
+          security create-keychain -p "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo CONTACT_MANAGER_TEST_KEYCHAIN=1 >> "$GITHUB_ENV"
+      - name: Test the HTTP server, VCF workflow and SQLCipher storage
         run: python -m unittest discover -s tests -v
       - name: Audit npm lockfile
         if: runner.os == 'Linux'
@@ -41,4 +64,4 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           python -m pip install pip-audit==2.10.1
-          python -m pip_audit --require-hashes --no-deps -r requirements-spikes.txt
+          python -m pip_audit --require-hashes --no-deps -r requirements-storage.txt

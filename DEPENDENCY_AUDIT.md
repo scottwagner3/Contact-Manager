@@ -32,3 +32,17 @@ These are initial source and license screens for components outside the implemen
 | brookite/pyvcard | MIT. Upstream describes its parser as early alpha, and the project name did not resolve on PyPI. Candidate for a future comparison against the preservation corpus. [Source and license](https://github.com/brookite/pyvcard) |
 | CardFile2 | GPL-3.0 reference for a 3.0-focused editor with grouped and repeated fields. No code reuse. [Source and license](https://github.com/wdbm/CardFile2) |
 | cardindex | Offline CLI with a forgiving parser and a normalizing rewrite. No reuse license verified. [Source](https://github.com/soplinger/cardindex) |
+
+## Milestone 2 encrypted storage and independent validation
+
+The upstream `sqlcipher3` 0.6.5 wheel remains a historical feasibility artifact. The runtime build combines the tagged Python binding with the latest SQLCipher Community release inspected for this milestone, **4.21.0**, and the most recent OpenSSL 3.5 LTS release available at review, **3.5.10**. OpenSSL fixed CVE-2025-15467 in earlier maintenance releases. The build verifies SHA-256 for each source archive, generates the current SQLCipher amalgamation, and links OpenSSL statically by archive path. SQLite loadable extensions are disabled and SQLite temporary data is configured for memory. Storage verifies the exact runtime SQLCipher and crypto-provider versions in an in-memory probe before opening any vault. Licenses and applicable notices are included with the local build. Maintain the pins and revisit native advisories on update. [SQLCipher release](https://github.com/sqlcipher/sqlcipher/releases/tag/v4.21.0) · [OpenSSL release](https://github.com/openssl/openssl/releases/tag/openssl-3.5.10) · [Advisory](https://openssl-library.org/news/secadv/20260127.txt)
+
+| Dependency | License and use |
+| --- | --- |
+| keyring 25.7.0 | MIT. Explicit macOS Security.framework and Windows Credential Manager backends. The implementation calls native APIs through ctypes or pywin32-ctypes. |
+| pywin32-ctypes 0.2.3 | BSD-3-Clause. Platform API bridge for Windows credentials. |
+| jaraco.classes 3.4.0, jaraco.context 6.1.2, jaraco.functools 4.6.0, more-itertools 11.2.1 | MIT. Transitive support for keyring. |
+| setuptools 84.2.1 | MIT. Build-time packaging tool for the patched SQLCipher extension. |
+| vObject 0.9.12 and existing date/time dependencies | Independent reimport and comparison of vCard structure. The export writer uses original byte ranges. It does not call vObject's serializer. |
+
+The contact CLI works offline after installation. The build tool requires a native compiler, Make and Perl. Native runtime version checks and the package audit cover different artifacts. See the source pins in [tools/build_sqlcipher.py](tools/build_sqlcipher.py) and the hashed Python dependency lock in [requirements-storage.txt](requirements-storage.txt).
