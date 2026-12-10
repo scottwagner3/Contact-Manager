@@ -114,7 +114,7 @@ setup(
 """
     (binding / "setup.py").write_text(setup, encoding="utf-8")
     (binding / "pyproject.toml").write_text(
-        '[build-system]\nrequires = ["setuptools==82.0.1"]\n'
+        '[build-system]\nrequires = ["setuptools==84.2.1"]\n'
         'build-backend = "setuptools.build_meta"\n', encoding="utf-8",
     )
     # Include notices alongside any locally built wheel.

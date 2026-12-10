@@ -43,7 +43,9 @@ def _backend():
     if sys.platform == "win32":
         from keyring.backends.Windows import WinVaultKeyring
 
-        return WinVaultKeyring()
+        backend = WinVaultKeyring()
+        backend.persist = "local machine"
+        return backend
     if sys.platform == "darwin":
         from keyring.backends.macOS import Keyring
 

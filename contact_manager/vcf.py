@@ -212,6 +212,7 @@ def inspect(data: bytes) -> Inspection:
     cards = []
     lines = []
     uids = set()
+    duplicate_uid_warning = False
     record_count = 0
     for number, offset, end, line in _physical_lines(data):
         if number > MAX_LINES or len(line) > MAX_LINE_BYTES:
@@ -234,8 +235,9 @@ def inspect(data: bytes) -> Inspection:
                 cards.append(card)
                 for prop in card.properties:
                     if prop.name == "UID" and prop.text:
-                        if prop.text in uids:
+                        if prop.text in uids and not duplicate_uid_warning:
                             issues.append(Issue("duplicate-provider-uid", first_line, blocking=False))
+                            duplicate_uid_warning = True
                         uids.add(prop.text)
             except VcfError as error:
                 issues.append(Issue(str(error), first_line))

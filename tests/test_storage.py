@@ -167,6 +167,24 @@ class KeyTests(unittest.TestCase):
             with self.assertRaises(keys.KeyError):
                 keys.parse_code(invalid)
 
+    def test_storage_gate_refuses_the_milestone_one_engine(self):
+        from sqlcipher3 import dbapi2
+
+        class PriorEngine:
+            def execute(self, sql):
+                return self
+
+            def fetchone(self):
+                return ("4.20.0 community",)
+
+            def close(self):
+                pass
+
+        storage._engine.cache_clear()
+        with patch.object(dbapi2, "connect", return_value=PriorEngine()):
+            with self.assertRaisesRegex(storage.StorageError, "4.21.0"):
+                storage._engine()
+
     def test_native_backend_persists_and_retrieves_key_when_available(self):
         if not keys.native_available():
             self.skipTest("macOS Keychain or Windows Credential Manager required")

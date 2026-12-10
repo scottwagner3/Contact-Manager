@@ -42,7 +42,7 @@ The upstream `sqlcipher3` 0.6.5 wheel remains a historical feasibility artifact.
 | keyring 25.7.0 | MIT. Explicit macOS Security.framework and Windows Credential Manager backends. The implementation calls native APIs through ctypes or pywin32-ctypes. |
 | pywin32-ctypes 0.2.3 | BSD-3-Clause. Platform API bridge for Windows credentials. |
 | jaraco.classes 3.4.0, jaraco.context 6.1.2, jaraco.functools 4.6.0, more-itertools 11.2.1 | MIT. Transitive support for keyring. |
-| setuptools 82.0.1 | MIT. Build-time packaging tool for the patched SQLCipher extension. |
+| setuptools 84.2.1 | MIT. Build-time packaging tool for the patched SQLCipher extension. |
 | vObject 0.9.12 and existing date/time dependencies | Independent reimport and comparison of vCard structure. The export writer uses original byte ranges. It does not call vObject's serializer. |
 
 The contact CLI works offline after installation. The build tool requires a native compiler, Make and Perl. Native runtime version checks and the package audit cover different artifacts. See the source pins in [tools/build_sqlcipher.py](tools/build_sqlcipher.py) and the hashed Python dependency lock in [requirements-storage.txt](requirements-storage.txt).

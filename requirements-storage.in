@@ -1,5 +1,5 @@
 # Build the pinned SQLCipher extension and enroll native vault credentials.
-setuptools==82.0.1
+setuptools==84.2.1
 keyring==25.7.0 ; sys_platform == "darwin" or sys_platform == "win32"
 # Independent vCard reimport uses the same reviewed parser as the feasibility suite.
 vobject==0.9.12
