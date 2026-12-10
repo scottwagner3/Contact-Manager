@@ -3,14 +3,17 @@
 import hashlib
 import os
 import re
+import secrets
 import stat
 import tempfile
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
+from typing import Self
 
 from . import vcf
 
@@ -151,19 +154,22 @@ class Vault:
         self.catalog = self.directory / CATALOG
         self.originals = self.directory / ORIGINALS
 
-    def initialize(self) -> None:
+    @classmethod
+    def initialize(cls, directory: Path, *, confirm_key: Callable[[bytes], None]) -> Self:
         _engine()
-        if len(self.key) != 32:
-            raise StorageError("A 256-bit vault key is required.")
+        vault = cls(directory, secrets.token_bytes(32))
+        if vault.directory.exists():
+            raise StorageError("The vault path already exists.")
+        confirm_key(vault.key)
         try:
-            self.directory.mkdir(mode=0o700)
+            vault.directory.mkdir(mode=0o700)
         except FileExistsError:
             raise StorageError("The vault path already exists.") from None
         # Build the schema transactionally before publishing its filename.
-        self.originals.mkdir(mode=0o700)
-        with tempfile.TemporaryDirectory(prefix=".setup-", dir=self.directory) as directory:
-            temporary = Path(directory) / CATALOG
-            with _database(temporary, self.key, "rwc") as connection, connection:
+        vault.originals.mkdir(mode=0o700)
+        with tempfile.TemporaryDirectory(prefix=".setup-", dir=vault.directory) as staging:
+            temporary = Path(staging) / CATALOG
+            with _database(temporary, vault.key, "rwc") as connection, connection:
                 connection.executescript("""
                     BEGIN IMMEDIATE;
                     CREATE TABLE vault (version INTEGER NOT NULL CHECK (version = 1));
@@ -179,7 +185,8 @@ class Vault:
                         PRIMARY KEY (session_id, ordinal)
                     );
                 """)
-            _publish(temporary, self.catalog)
+            _publish(temporary, vault.catalog)
+        return vault
 
     def _private(self) -> None:
         if not self.directory.is_dir():
@@ -292,18 +299,25 @@ class Vault:
     def inspect(self, session_id: str) -> Snapshot:
         return self._session(session_id)[0]
 
-    def export(self, session_id: str, *, selected: tuple[str, ...] = (),
+    def export(self, session_id: str, *, selected: tuple[str, ...] | None,
                acknowledge_warnings: bool = False) -> Export:
+        """Export an explicit full import (None) or a nonempty selection."""
+        if selected is not None and not selected:
+            raise StorageError("Select at least one contact for export.")
         snapshot, data = self._session(session_id)
         if not snapshot.records or any(issue.blocking for issue in snapshot.issues):
             raise StorageError("Unresolved VCF integrity issues block export. The original backup is available.")
         if snapshot.issues and not acknowledge_warnings:
             raise StorageError("Review the VCF compatibility warnings before exporting.")
-        wanted = {_session_id(value) for value in selected}
-        records = tuple(record for record in snapshot.records if not wanted or record.id in wanted)
-        if wanted and len(records) != len(wanted):
-            raise StorageError("The selection contains contacts outside this import.")
-        pieces = (data,) if not wanted else tuple(data[record.card.start:record.card.end] for record in records)
+        if selected is None:
+            records = snapshot.records
+            pieces = (data,)
+        else:
+            wanted = {_session_id(value) for value in selected}
+            records = tuple(record for record in snapshot.records if record.id in wanted)
+            if len(records) != len(wanted):
+                raise StorageError("The selection contains contacts outside this import.")
+            pieces = tuple(data[record.card.start:record.card.end] for record in records)
         payload = b"".join(pieces)
         vcf.verify_reimport(payload, pieces, tuple(record.card for record in records))
         return Export(payload, tuple(record.id for record in records), _digest(payload), snapshot.issues)

@@ -17,9 +17,8 @@ from test_vcf_processing import FIXTURE, card
 class VaultTests(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.key = secrets.token_bytes(32)
-        self.vault = storage.Vault(self.directory / "vault", self.key)
-        self.vault.initialize()
+        self.vault = storage.Vault.initialize(self.directory / "vault", confirm_key=lambda _: None)
+        self.key = self.vault.key
         self.source = self.directory / "synthetic.vcf"
 
     def import_data(self, data):
@@ -36,8 +35,8 @@ class VaultTests(unittest.TestCase):
         self.assertRegex(archive.backup_name, r"^synthetic-backup-\d{8}T\d{6}Z\.vcf$")
         self.assertEqual(reopened.inspect(snapshot.id), snapshot)
         with self.assertRaisesRegex(storage.StorageError, "compatibility warnings"):
-            reopened.export(snapshot.id)
-        export = reopened.export(snapshot.id, acknowledge_warnings=True)
+            reopened.export(snapshot.id, selected=None)
+        export = reopened.export(snapshot.id, selected=None, acknowledge_warnings=True)
         self.assertEqual(export.payload, data)
         self.assertEqual(export.sha256, archive.sha256)
         self.assertEqual(export.contact_ids, tuple(record.id for record in snapshot.records))
@@ -58,13 +57,36 @@ class VaultTests(unittest.TestCase):
         with self.assertRaisesRegex(storage.StorageError, "outside this import"):
             self.vault.export(snapshot.id, selected=(other,), acknowledge_warnings=True)
 
+    def test_empty_selection_is_rejected_and_full_export_is_explicit(self):
+        data = card(b"X-SYNTHETIC:one") + card(b"X-SYNTHETIC:two")
+        snapshot = self.import_data(data)
+        with self.assertRaisesRegex(storage.StorageError, "at least one contact"):
+            self.vault.export(snapshot.id, selected=())
+        self.assertEqual(self.vault.export(snapshot.id, selected=None).payload, data)
+
+    def test_cli_requires_a_single_explicit_export_scope(self):
+        a, b = card(b"X-SYNTHETIC:one"), card(b"X-SYNTHETIC:two")
+        snapshot = self.import_data(a + b)
+        output = self.directory / "result.vcf"
+        args = ["--vault", str(self.vault.directory), "--recovery", "export", snapshot.id, "--out", str(output)]
+        contact = snapshot.records[1].id
+        with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+            for options in ([], ["--all", "--contact", contact]):
+                with self.assertRaises(SystemExit) as error:
+                    cli.main([*args, *options])
+                self.assertEqual(error.exception.code, 2)
+                self.assertFalse(output.exists())
+            with patch.object(keys, "prompt_code", return_value=self.key):
+                self.assertEqual(cli.main([*args, "--contact", contact]), 0)
+        self.assertEqual(output.read_bytes(), b)
+
     def test_quarantined_input_can_be_recovered_but_never_exported(self):
         data = card(b"NOTE:\xff") + b"BEGIN:VCARD\r\nFN:Truncated"
         snapshot = self.import_data(data)
         self.assertTrue(snapshot.issues)
         self.assertEqual(self.vault.original(snapshot.id)[1], data)
         with self.assertRaisesRegex(storage.StorageError, "integrity issues"):
-            self.vault.export(snapshot.id, acknowledge_warnings=True)
+            self.vault.export(snapshot.id, selected=None, acknowledge_warnings=True)
 
     def test_verified_backup_survives_working_index_transaction_failure(self):
         data = card()
@@ -109,16 +131,17 @@ class VaultTests(unittest.TestCase):
         snapshot = self.import_data(card())
         with storage._database(self.vault._archive_path(snapshot.id), self.key, "rw") as connection, connection:
             connection.execute("UPDATE original SET payload = ?", (card(b"X-CUSTOM:changed"),))
-        for operation in (self.vault.original, self.vault.export):
-            with self.assertRaisesRegex(storage.StorageError, "SHA-256"):
-                operation(snapshot.id)
+        with self.assertRaisesRegex(storage.StorageError, "SHA-256"):
+            self.vault.original(snapshot.id)
+        with self.assertRaisesRegex(storage.StorageError, "SHA-256"):
+            self.vault.export(snapshot.id, selected=None)
 
     def test_index_mismatch_blocks_export_and_backup_stays_available(self):
         snapshot = self.import_data(card())
         with storage._database(self.vault.catalog, self.key, "rw") as connection, connection:
             connection.execute("UPDATE records SET start = 5")
         with self.assertRaisesRegex(storage.StorageError, "index"):
-            self.vault.export(snapshot.id)
+            self.vault.export(snapshot.id, selected=None)
         self.assertEqual(self.vault.original(snapshot.id)[1], card())
 
     def test_archives_remain_readable_with_recovery_code_after_catalog_is_lost(self):
@@ -142,7 +165,7 @@ class VaultTests(unittest.TestCase):
         with self.assertRaises(storage.StorageError):
             wrong_key.original(snapshot.id)
         with self.assertRaises(storage.StorageError):
-            wrong_key.initialize()
+            storage.Vault.initialize(self.vault.directory, confirm_key=lambda _: self.fail("Existing vault"))
         self.assertEqual(self.vault.original(snapshot.id)[1], card())
 
     def test_cli_workflow_download_never_overwrites(self):
@@ -154,12 +177,40 @@ class VaultTests(unittest.TestCase):
                 self.assertEqual(cli.main([*arguments, "import", str(self.source)]), 0)
             session = json.loads(summary.getvalue())["session"]
             with redirect_stdout(io.StringIO()):
-                self.assertEqual(cli.main([*arguments, "export", session, "--out", str(output)]), 0)
+                self.assertEqual(cli.main([*arguments, "export", session, "--all", "--out", str(output)]), 0)
                 self.assertEqual(cli.main([*arguments, "backup", session, "--out", str(output)]), 1)
         self.assertEqual(output.read_bytes(), card())
 
 
 class KeyTests(unittest.TestCase):
+    def test_init_generates_key_and_requires_matching_confirmation(self):
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "new-vault"
+        generated = secrets.token_bytes(32)
+        args = ["--vault", str(root), "--recovery", "init"]
+        terminal = Terminal()
+        stdout = io.StringIO()
+        with (
+            patch.object(keys.sys, "stdin", Terminal()),
+            patch.object(storage.secrets, "token_bytes", return_value=generated) as generate,
+            redirect_stderr(terminal),
+            redirect_stdout(stdout),
+        ):
+            with patch.object(keys.getpass, "getpass", return_value="0" * 64):
+                self.assertEqual(cli.main(args), 1)
+                self.assertFalse(root.exists())
+            generate.assert_called_once_with(32)
+            generate.reset_mock()
+            with patch.object(keys.getpass, "getpass", return_value=generated.hex()):
+                self.assertEqual(cli.main(args), 0)
+            generate.assert_called_once_with(32)
+        self.assertIn(generated.hex(), terminal.getvalue())
+        self.assertNotIn(generated.hex(), stdout.getvalue())
+        storage.Vault(root, keys.parse_code(generated.hex())).verify_key()
+
     def test_recovery_code_requires_exact_hex_length(self):
         key = secrets.token_bytes(32)
         self.assertEqual(keys.parse_code(key.hex()), key)

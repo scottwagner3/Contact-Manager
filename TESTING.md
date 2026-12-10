@@ -6,6 +6,7 @@ See [PROGRESS.md](PROGRESS.md) for executed milestone checks. Use synthetic fixt
 - Account for all added, removed, merged and exported records; compare properties, parameters, labels, photos, notes, custom fields, UID and group membership.
 - Unmodified records should round-trip byte-for-byte when compatible; otherwise demonstrate semantic preservation and disclose differences.
 - Validate exported VCF by reimport and comparing intended values; avoid relying solely on same parser as proof of external compatibility.
+- Milestone 2 independently reimports unmodified records and verifies their original bytes. Future exports that modify contacts must independently verify the intended changes and the preservation of all unaffected properties and metadata before release.
 - Test vCard 2.1, 3.0, 4.0, mixed versions, malformed records, UTF-8 and legacy encodings, line folding, escape sequences, duplicate UIDs, unknown properties, partial dates, binary photos and repeated fields.
 - Excel round-trip: preserve original-only data; text identifiers, row/column rearrangement, custom labels, added and deleted rows, cleared cells, missing columns, changed IDs, stale workbooks, formulas with absent cache, standalone mapping, selected export scope and consolidated approval. Raw CSV export should reflect original field values and document formula-injection risk.
 - Crash/failure: disk full, interruption during scan/import/export, corrupt session, lost key, backup checksum mismatch; no silent loss. Test transactional recovery.

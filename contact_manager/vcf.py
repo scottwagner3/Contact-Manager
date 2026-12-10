@@ -259,7 +259,7 @@ def inspect(data: bytes) -> Inspection:
 
 
 def verify_reimport(output: bytes, originals: tuple[bytes, ...], cards: tuple[Card, ...]) -> None:
-    """Independently reimport candidate bytes, then verify the original bytes and order."""
+    """Independently reimport unmodified records and check their original bytes and order."""
     import vobject
 
     try:

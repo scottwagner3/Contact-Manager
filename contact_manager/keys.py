@@ -4,6 +4,7 @@ import getpass
 import hashlib
 import os
 import re
+import secrets
 import sys
 import warnings
 from pathlib import Path
@@ -31,6 +32,15 @@ def prompt_code(prompt: str = "Vault recovery code: ") -> bytes:
             return parse_code(getpass.getpass(prompt))
     except getpass.GetPassWarning:
         raise KeyError("The terminal cannot conceal input.") from None
+
+
+def confirm_new_code(key: bytes) -> None:
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        raise KeyError("Create the vault and record its recovery code in a private terminal.")
+    print("Save this recovery code in a protected location separate from the vault.", file=sys.stderr)
+    print(key.hex(), file=sys.stderr)
+    if not secrets.compare_digest(prompt_code("Re-enter the generated recovery code: "), key):
+        raise KeyError("The entered code did not match the generated recovery code.")
 
 
 def native_available() -> bool:
