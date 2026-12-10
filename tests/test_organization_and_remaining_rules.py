@@ -85,6 +85,8 @@ class Batch3CTests(unittest.TestCase):
         self.assert_changes("R050", source, [("ORG", "eCedar Labs Engineering ltd.;ACME")], Mode.AUTOMATIC)
         protected = vcard(";;;;", "Icedar Labs Inc", "ORG:iCedar LABS INC")
         self.assertFalse(self.findings(protected, "R050", "R058"))
+        suffix = vcard(";;;;", "Cedar Lantern Company", "ORG:Cedar Lantern company")
+        self.assertFalse(self.findings(suffix, "R050"))
         spaced = vcard(";;;;", "eCedar Labs Ltd.", "ORG: eCedar  Labs Ltd.  ")
         self.assert_changes("R058", spaced, [("ORG", "eCedar Labs Ltd.")], Mode.AUTOMATIC)
         for org in ("ORG:eCedar  Labs Ltd.", "ORG: Cedar Lantern; Research ", "item1.ORG: Cedar Lantern "):
@@ -106,6 +108,8 @@ class Batch3CTests(unittest.TestCase):
         unresolved = vcard("North;Avery;;;", "Avery North", f"EMAIL:synthetic@{domain}",
                            'EMAIL:"display mailbox"@example.org')
         self.assert_changes("R054", unresolved, [], Mode.MANUAL)
+        personal = vcard("North;Avery;;;", "Avery N.", "EMAIL:sample@avery-north.org")
+        self.assert_changes("R054", personal, [], Mode.MANUAL)
         for prop in ("ORG:Existing;Operations", "ORG:;Operations", "ORG;TYPE=work:",
                      "item1.ORG:", "NOTE:Company: Explicit Synthetic Co."):
             self.assertFalse(self.findings(vcard("North;Avery;;;", "Avery North", f"EMAIL:sample@{domain}", prop), "R054"))

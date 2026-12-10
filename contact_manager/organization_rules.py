@@ -30,7 +30,7 @@ _CONSUMER_DOMAINS = {"126.com", "163.com", "126.net", "sbcglobal.net", "bt.com",
                      "runbox.com", "posteo.de", "disroot.org", "proton.me", "duck.com", "gmx.net",
                      "naver.com", "daum.net", "hanmail.net", "rediffmail.com", "tpg.com.au"}
 _COMMON_SUFFIXES = {"com", "org", "net", "ca", "us", "biz", "co.uk", "com.au", "co.nz"}
-_ORG_WORDS = {"company", "consulting", "design", "engineering", "group", "laboratory", "services", "studio"}
+_ORG_WORDS = {"consulting", "design", "engineering", "group", "laboratory", "services", "studio"}
 
 
 def _unique(card: Card, name: str) -> Entry | None:
@@ -255,6 +255,15 @@ def _infer(data):
             yield _review("Another email field has unresolved address syntax. Confirm the organization before using domain evidence.",
                           *sources, *unresolved)
             return
+        names = [(data.display, data.full_name)] if data.display else []
+        if data.parts:
+            family, given = data.parts[:2]
+            names.extend((value, data.name) for value in (f"{given} {family}", f"{family} {given}"))
+        for value, name in names:
+            if " ".join(value.casefold().split()) == candidate.casefold():
+                yield _review("The domain token repeats a name already on the card. Confirm whether it describes a person or an organization.",
+                              *sources, name.field)
+                return
         yield finding("A readable token in one email domain suggests an organization. Domain wording cannot verify affiliation.",
                       data.destination(candidate), fields=tuple(sources), confidence=Confidence.MEDIUM)
 
