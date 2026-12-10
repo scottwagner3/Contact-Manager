@@ -225,11 +225,14 @@ class VaultTests(unittest.TestCase):
                     self.assertIn(message, errors.getvalue())
                     self.assertFalse(output.getvalue())
 
-    def test_combined_name_phone_email_and_address_scan_preserves_verified_files(self):
+    def test_combined_cleanup_scan_preserves_verified_files(self):
         data = vcard(
             "NORTH;AVERY;;;", "AVERY NORTH", "TEL;TYPE=HOME:306-555-0123",
             "EMAIL:Avery+Tag@EXAMPLE.INVALID", "ADR:;;12 Example St;Regina;SK;s4p1a1;CA",
-        ) + vcard("South;Morgan;;;", "Morgan South", "TEL:+1 306 555 0123", "EMAIL:Avery+Tag@example.invalid")
+            "EMAIL:synthetic@cedar-lantern-fixture.org", "NOTE:Website: https://example.org/synthetic",
+            "PHOTO;ENCODING=b;TYPE=PNG:iVBORw0KGgo=", "item1.X-SYNTHETIC;TYPE=private:unchanged metadata",
+        ) + vcard("South;Morgan;;;", "Morgan South", "TEL:+1 306 555 0123", "EMAIL:Avery+Tag@example.invalid",
+                  "ORG:eCedar Labs Ltd.;Operations", "TITLE:Fabrication Lead", "BDAY:--0229")
         snapshot = self.import_data(data)
         original = self.vault._archive_path(snapshot.id)
         files = (self.vault.catalog, original)
@@ -240,9 +243,12 @@ class VaultTests(unittest.TestCase):
         text = output.getvalue()
         header, *findings = [json.loads(line) for line in text.splitlines()]
         self.assertEqual(header["sha256"], snapshot.sha256)
-        self.assertTrue({"R001", "R011", "R025", "R027", "R028", "R039", "R066"} <= {f["rule"] for f in findings})
+        expected = {"R001", "R011", "R025", "R027", "R028", "R039", "R054", "R066", "R106", "R146"}
+        self.assertTrue(expected <= {f["rule"] for f in findings})
         self.assertTrue(all(f["mode"] == "M" for f in findings if f["rule"] in {"R025", "R039"}))
-        for raw in ("AVERY", "306-555-0123", "Avery+Tag", "12 Example"):
+        self.assertTrue(all(f["mode"] == "P" for f in findings if f["rule"] in {"R054", "R106", "R146"}))
+        for raw in ("AVERY", "306-555-0123", "Avery+Tag", "12 Example", "cedar-lantern-fixture.org",
+                    "https://example.org", "iVBORw0KGgo=", "unchanged metadata"):
             self.assertNotIn(raw, text)
         self.assertEqual(tuple(path.read_bytes() for path in files), encrypted)
         self.assertEqual(self.vault.original(snapshot.id)[1], data)

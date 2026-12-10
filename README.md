@@ -11,7 +11,7 @@ Private project for a privacy-focused cross-platform contact cleanup, migration 
 - ROADMAP.md: development sequencing and dependency candidates
 
 ## Status
-The local CLI uses an encrypted vault for offline VCF processing. The cleanup scan previews findings for names, phones, email and Canadian or US postal addresses on verified imports. Use synthetic data for development. See the [dependency audit](DEPENDENCY_AUDIT.md) and [progress](PROGRESS.md) for validation and platform limits.
+The local CLI uses an encrypted vault for offline VCF processing. The cleanup scan previews findings for names, phones, email, Canadian or US postal addresses, organization data and other contact fields on verified imports. Use synthetic data for development. See the [dependency audit](DEPENDENCY_AUDIT.md) and [progress](PROGRESS.md) for validation and platform limits.
 
 ## Set up encrypted storage
 
