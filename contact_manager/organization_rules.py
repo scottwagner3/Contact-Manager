@@ -25,11 +25,16 @@ _CONSUMER_PARTS = frozenset("""
     comcast verizon att sbcglobal bellsouth btinternet btopenworld virginmedia xfinity
     shaw rogers telus sympatico orange laposte wanadoo gmx web freenet t-online libero
     example localhost disposable tempmail guerrillamail mailinator simplelogin anonaddy
+    appleid privaterelay yopmail maildrop mailbox netscape earthlink netzero
+    centurylink bigpond optusnet xtra
 """.split())
 _CONSUMER_DOMAINS = {"126.com", "163.com", "126.net", "sbcglobal.net", "bt.com", "btinternet.com",
                      "runbox.com", "posteo.de", "disroot.org", "proton.me", "duck.com", "gmx.net",
                      "naver.com", "daum.net", "hanmail.net", "rediffmail.com", "tpg.com.au"}
 _COMMON_SUFFIXES = {"com", "org", "net", "ca", "us", "biz", "co.uk", "com.au", "co.nz"}
+_CONSONANT = r"[b-df-hj-np-tv-z]"
+_WORD_PATTERN = re.compile(rf"{_CONSONANT}[aeiou]{_CONSONANT}|[aeiou]{_CONSONANT}{{1,3}}[aeiou]")
+_ACRONYM_PATTERN = re.compile(rf"[a-z]{_CONSONANT}{{2}}|{_CONSONANT}{{4}}")
 _ORG_WORDS = {"consulting", "design", "engineering", "group", "laboratory", "services", "studio"}
 
 
@@ -215,14 +220,20 @@ def _location(data):
                   org.edit(";".join(parts)), fields=(org.field, addresses[0].field), confidence=Confidence.MEDIUM)
 
 
-def _domain_candidate(domain: str) -> str | None:
-    token, _, suffix = domain.partition(".")
-    if suffix not in _COMMON_SUFFIXES or not re.fullmatch(r"[a-z]{3,}(?:-[a-z]{3,})+", token):
+def _domain_candidate(token: str, suffix: str) -> str | None:
+    if suffix not in _COMMON_SUFFIXES:
         return None
-    words = token.split("-")
-    if any(word in _CONSUMER_PARTS for word in words):
+    if re.fullmatch(r"[a-z]{3,}(?:-[a-z]{3,})+", token):
+        return " ".join(word.capitalize() for word in token.split("-"))
+    if not re.fullmatch(r"[a-z]+", token):
         return None
-    return " ".join(word.capitalize() for word in words)
+    # DNS case cannot identify an acronym. Offer short, initialism-shaped
+    # tokens in upper case without expanding them, and keep other words whole.
+    if _ACRONYM_PATTERN.fullmatch(token) and len(set(token)) > 1:
+        return token.upper()
+    if len(token) >= 4 and _WORD_PATTERN.search(token):
+        return token.capitalize()
+    return None
 
 
 def _consumer(domain: str) -> bool:
@@ -250,22 +261,34 @@ def _infer(data):
             unresolved.append(entry.field)
     if len(domains) > 1:
         yield _review("Several non-consumer email domains are present. Check any organizational affiliation manually.", *sources)
-    elif domains and (candidate := _domain_candidate(next(iter(domains)))):
-        if unresolved:
-            yield _review("Another email field has unresolved address syntax. Confirm the organization before using domain evidence.",
-                          *sources, *unresolved)
+        return
+    if not domains:
+        return
+    domain, = domains
+    token, _, suffix = domain.partition(".")
+    if any(word in _CONSUMER_PARTS for word in token.split("-")):
+        return
+    candidate = _domain_candidate(token, suffix)
+    if not candidate:
+        yield _review("The email domain does not support a clear organization candidate. Confirm the intended name manually.", *sources)
+        return
+    if unresolved:
+        yield _review("Another email field has unresolved address syntax. Confirm the organization before using domain evidence.",
+                      *sources, *unresolved)
+        return
+    names = [(data.display, data.full_name)] if data.display else []
+    if data.parts:
+        family, given = data.parts[:2]
+        names.extend((value, data.name) for value in (f"{given} {family}", f"{family} {given}"))
+    for value, name in names:
+        if "".join(value.casefold().split()) == candidate.casefold().replace(" ", ""):
+            yield _review("The domain token repeats a name already on the card. Confirm whether it describes a person or an organization.",
+                          *sources, name.field)
             return
-        names = [(data.display, data.full_name)] if data.display else []
-        if data.parts:
-            family, given = data.parts[:2]
-            names.extend((value, data.name) for value in (f"{given} {family}", f"{family} {given}"))
-        for value, name in names:
-            if " ".join(value.casefold().split()) == candidate.casefold():
-                yield _review("The domain token repeats a name already on the card. Confirm whether it describes a person or an organization.",
-                              *sources, name.field)
-                return
-        yield finding("A readable token in one email domain suggests an organization. Domain wording cannot verify affiliation.",
-                      data.destination(candidate), fields=tuple(sources), confidence=Confidence.MEDIUM)
+    reason = ("A short domain token could be an organization acronym. Confirm its spelling and affiliation."
+              if candidate.isupper()
+              else "A readable token in one email domain suggests an organization. Domain wording cannot verify affiliation.")
+    yield finding(reason, data.destination(candidate), fields=tuple(sources), confidence=Confidence.MEDIUM)
 
 
 def _note_candidates(card):

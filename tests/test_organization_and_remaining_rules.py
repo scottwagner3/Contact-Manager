@@ -114,12 +114,37 @@ class Batch3CTests(unittest.TestCase):
                      "item1.ORG:", "NOTE:Company: Explicit Synthetic Co."):
             self.assertFalse(self.findings(vcard("North;Avery;;;", "Avery North", f"EMAIL:sample@{domain}", prop), "R054"))
 
-    def test_generic_providers_obscure_domain_tokens_and_prefixes_never_infer(self):
+    def test_consumer_isp_and_relay_domains_never_infer(self):
         for domain in ("gmail.com", "yahoo.co.uk", "mail.yahoo.co.uk", "outlook.fr", "icloud.com", "proton.me",
                        "Fastmail.com", "shaw.ca", "t-online.de", "google-mail.com", "inbox-alias.com",
+                       "yopmail.com", "bigpond.com", "privaterelay.appleid.com", "simplelogin.com",
                        "zz123-example.org", "mail.cedar-lantern-synthetic-fixture.org", "example.invalid"):
             with self.subTest(domain=domain):
                 self.assertFalse(self.findings(vcard("North;Avery;;;", "Avery North", f"EMAIL:sample@{domain}"), "R054"))
+
+    def test_single_word_and_acronym_domain_suggestions_keep_the_whole_token(self):
+        for domain, candidate in (("CEDARGROVE.org", "Cedargrove"), ("clover.co.uk", "Clover"),
+                                  ("vqr.org", "VQR"), ("avq.ca", "AVQ")):
+            with self.subTest(domain=domain):
+                source = vcard("North;Avery;;;", "Avery North", f"EMAIL:synthetic@{domain}",
+                               "EMAIL:synthetic@bigpond.com", "EMAIL:synthetic@privaterelay.appleid.com")
+                evidence = self.assert_changes("R054", source, [("ORG", candidate)])
+                self.assertEqual([field.name for field in evidence.fields], ["EMAIL"])
+                original = inspect(source).cards[0]
+                self.assertFalse(any(prop.name == "ORG" for prop in original.properties))
+                self.assertEqual(original.properties[3].text, f"synthetic@{domain}")
+
+    def test_ambiguous_domain_tokens_get_manual_review(self):
+        for domain in ("zz.org", "aaa.org", "qvzlm.org", "flint42.org", "xn--clver-qxa.org",
+                       "team.clover.org", "clover.invalid", "averynorth.org"):
+            with self.subTest(domain=domain):
+                source = vcard("North;Avery;;;", "Avery N.", f"EMAIL:synthetic@{domain}")
+                self.assert_changes("R054", source, [], Mode.MANUAL)
+        conflicting = vcard("North;Avery;;;", "Avery North", "EMAIL:synthetic@cedargrove.org",
+                          "EMAIL:synthetic@vqr.org")
+        self.assert_changes("R054", conflicting, [], Mode.MANUAL)
+        existing = vcard("North;Avery;;;", "Avery North", "EMAIL:synthetic@vqr.org", "ORG:Cedar;Research")
+        self.assertFalse(self.findings(existing, "R054"))
 
     def test_company_note_extraction_requires_explicit_evidence_and_preserves_note(self):
         source = vcard("North;Avery;;;", "Avery North", r"NOTE:Retain this\nCompany: Cedar Lantern\nOriginal detail")
