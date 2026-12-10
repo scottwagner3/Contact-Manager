@@ -6,7 +6,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from . import address_rules, email_rules, keys, phone_rules, vcf
+from . import address_rules, email_rules, keys, organization_rules, phone_rules, remaining_rules, vcf
 from .cleanup import CleanupError, Engine, Mode
 from .name_rules import NameOrder, build_rules
 from .storage import Snapshot, StorageError, Vault, write_download
@@ -132,6 +132,8 @@ def main(argv: list[str] | None = None) -> int:
                 *phone_rules.build_rules(args.phone_format, args.phone_region),
                 *email_rules.build_rules(),
                 *address_rules.build_rules(args.region_style, args.street_style),
+                *organization_rules.build_rules(),
+                *remaining_rules.build_rules(),
             )
             engine = Engine(rules, dict(args.mode))
             _scan(vault.inspect(args.session), engine, args.show_values)
