@@ -32,7 +32,9 @@ class Field:
 class Change:
     field: Field
     before: str | None
-    after: str
+    # None means remove this property. Parameter changes leave its value intact.
+    after: str | None
+    parameters: tuple[tuple[str, str], ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +43,8 @@ class Evidence:
     fields: tuple[Field, ...]
     confidence: Confidence
     changes: tuple[Change, ...] = ()
+    minimum_mode: Mode = Mode.AUTOMATIC
+    choices: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,11 +54,24 @@ class Finding:
     evidence: Evidence
 
 
+def _original(card: Card) -> Card:
+    return card
+
+
 @dataclass(frozen=True, slots=True)
-class Rule:
+class Rule[Context]:
     id: str
     default: Mode
-    evaluate: Callable[[Card], Iterable[Evidence]]
+    evaluate: Callable[[Context], Iterable[Evidence]]
+    prepare: Callable[[Card], Context] = _original
+
+
+@dataclass(frozen=True, slots=True)
+class SharedRule:
+    id: str
+    default: Mode
+    keys: Callable[[Card], Iterable[tuple[str, Field]]]
+    reason: str
 
 
 class CleanupError(ValueError):
@@ -62,7 +79,7 @@ class CleanupError(ValueError):
 
 
 class Engine:
-    def __init__(self, rules: Iterable[Rule], overrides: Mapping[str, Mode] | None = None) -> None:
+    def __init__(self, rules: Iterable[Rule | SharedRule], overrides: Mapping[str, Mode] | None = None) -> None:
         rules = tuple(rules)
         defaults = {rule.id: rule.default for rule in rules}
         if len(defaults) != len(rules):
@@ -77,11 +94,37 @@ class Engine:
 
     def scan(self, card: Card) -> Iterable[Finding]:
         """Evaluate rules against the original, without composing or applying edits."""
+        contexts = {}
+        modes = tuple(Mode)
         for rule, mode in self._entries:
-            if mode == Mode.IGNORE:
+            if mode == Mode.IGNORE or isinstance(rule, SharedRule):
                 continue
-            for evidence in rule.evaluate(card):
-                if mode == Mode.MANUAL:
+            if rule.prepare not in contexts:
+                contexts[rule.prepare] = rule.prepare(card)
+            for evidence in rule.evaluate(contexts[rule.prepare]):
+                effective = max(mode, evidence.minimum_mode, key=modes.index)
+                if effective == Mode.IGNORE:
+                    continue
+                if effective == Mode.MANUAL or not (evidence.changes or evidence.choices):
+                    effective = Mode.MANUAL
                     evidence = Evidence(evidence.reason, evidence.fields, evidence.confidence)
-                effective_mode = mode if evidence.changes else Mode.MANUAL
-                yield Finding(rule.id, effective_mode, evidence)
+                yield Finding(rule.id, effective, evidence)
+
+    def scan_session(self, cards: Iterable[Card]) -> Iterable[Iterable[Finding]]:
+        """Yield findings in contact order, including exact shared-value warnings."""
+        cards = tuple(cards)
+        shared_rules = [rule for rule, mode in self._entries
+                        if isinstance(rule, SharedRule) and mode != Mode.IGNORE]
+        shared_evidence: dict[int, list[Finding]] = {}
+        for rule in shared_rules:
+            owners: dict[str, dict[int, list[Field]]] = {}
+            for index, card in enumerate(cards):
+                for key, field in rule.keys(card):
+                    owners.setdefault(key, {}).setdefault(index, []).append(field)
+            for contacts in owners.values():
+                if len(contacts) > 1:
+                    for index, fields in contacts.items():
+                        evidence = Evidence(rule.reason, tuple(fields), Confidence.HIGH)
+                        shared_evidence.setdefault(index, []).append(Finding(rule.id, Mode.MANUAL, evidence))
+        for index, card in enumerate(cards):
+            yield (*self.scan(card), *shared_evidence.get(index, ()))

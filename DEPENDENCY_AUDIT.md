@@ -46,3 +46,9 @@ The upstream `sqlcipher3` 0.6.5 wheel remains a historical feasibility artifact.
 | vObject 0.9.12 and existing date/time dependencies | Independent reimport and comparison of vCard structure. The export writer uses original byte ranges. It does not call vObject's serializer. |
 
 The contact CLI works offline after installation. The build tool requires a native compiler, Make and Perl. Native runtime version checks and the package audit cover different artifacts. See the source pins in [tools/build_sqlcipher.py](tools/build_sqlcipher.py) and the hashed Python dependency lock in [requirements-storage.txt](requirements-storage.txt).
+
+## Milestone 3B offline telephone metadata
+
+Adopted `phonenumbers==9.0.45`, the current PyPI release inspected for this batch. It is the Apache-2.0 Python port of Google's libphonenumber and declares no runtime dependencies. The platform-independent wheel was SHA-256 verified against the pinned lock before installation. The wheel includes its license and generated national numbering-plan metadata. Retain the notice with redistributed artifacts. The scan uses bundled metadata through parsing, region/type validation, formatting, and keypad conversion. These operations require no network access and do not establish reachability or ownership. PyPI and the full pinned `pip-audit` run reported no known advisories. [PyPI release](https://pypi.org/project/phonenumbers/9.0.45/) · [Source and license](https://github.com/daviddrysdale/python-phonenumbers)
+
+Email and postal rules use the Python standard library. Postal formatting implements a limited local subset of the Canadian and US addressing conventions, with syntax checks and Canadian provincial prefix consistency. There is no external postal dataset or lookup. [Canada Post addressing standards](https://www.canadapost-postescanada.ca/cpc/en/support/articles/addressing-guidelines/civic-address.page) · [USPS Publication 28](https://pe.usps.com/text/pub28/welcome.htm)
