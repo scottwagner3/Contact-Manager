@@ -20,6 +20,10 @@ more-itertools==11.2.1 ; sys_platform == 'darwin' or sys_platform == 'win32' \
     # via
     #   jaraco-classes
     #   jaraco-functools
+phonenumbers==9.0.45 \
+    --hash=sha256:2bfce602d4256317daedaf54749d09c37dca6013f2d35b6c640b763206f93b80 \
+    --hash=sha256:965de6fdf10f5f6f2278154ad461713204f75e197f9fa8244710c52808a48794
+    # via -r requirements-storage.in
 python-dateutil==4.0.0 \
     --hash=sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c \
     --hash=sha256:d7295ff14fdc0f92f662100bfb6c551d160ca090f2939f1ec5b9794265c03f06
