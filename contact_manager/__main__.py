@@ -1,12 +1,23 @@
-"""Offline VCF import, verified original backup, inspection, and export."""
+"""Offline VCF import, verified backup, cleanup scanning, and export."""
 
 import argparse
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 from . import keys, vcf
-from .storage import StorageError, Vault, write_download
+from .cleanup import CleanupError, Engine, Mode
+from .name_rules import NameOrder, build_rules
+from .storage import Snapshot, StorageError, Vault, write_download
+
+
+def _mode_override(value: str) -> tuple[str, Mode]:
+    rule, _, mode = value.partition("=")
+    try:
+        return rule, Mode(mode)
+    except ValueError:
+        raise argparse.ArgumentTypeError("Use RULE=A, RULE=P, RULE=M, or RULE=I.") from None
 
 
 def _arguments(argv: list[str] | None) -> argparse.Namespace:
@@ -20,6 +31,13 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     commands.add_parser("list-backups", help="List encrypted original backup IDs")
     importing = commands.add_parser("import", help="Back up and inspect a VCF")
     importing.add_argument("source", type=Path)
+    scan = commands.add_parser("scan", help="Preview name cleanup on a verified import")
+    scan.add_argument("session")
+    scan.add_argument("--mode", action="append", type=_mode_override, default=[], metavar="RULE=MODE",
+                      help="Use a more conservative rule mode or ignore a rule. Repeat as needed.")
+    scan.add_argument("--name-order", type=NameOrder, choices=tuple(NameOrder),
+                      help="Preferred order for proposed display names")
+    scan.add_argument("--show-values", action="store_true", help="Show proposed values in a private terminal")
     for name in ("inspect", "backup", "export"):
         command = commands.add_parser(name)
         command.add_argument("session")
@@ -48,6 +66,27 @@ def _summary(snapshot) -> dict:
     }
 
 
+def _scan(snapshot: Snapshot, engine: Engine, show_values: bool) -> None:
+    if any(issue.blocking for issue in snapshot.issues):
+        raise CleanupError("Resolve the import integrity issues before running cleanup.")
+    print(json.dumps({"session": snapshot.id, "sha256": snapshot.sha256, "contacts": len(snapshot.records)}))
+    for record in snapshot.records:
+        for finding in engine.scan(record.card):
+            evidence = finding.evidence
+            result = {
+                "contact": record.id,
+                "rule": finding.rule_id,
+                "mode": finding.mode,
+                "confidence": evidence.confidence,
+                "reason": evidence.reason,
+                "fields": [asdict(field) for field in evidence.fields],
+                "has_proposal": bool(evidence.changes),
+            }
+            if show_values and evidence.changes:
+                result["changes"] = [asdict(change) for change in evidence.changes]
+            print(json.dumps(result))
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _arguments(argv)
     try:
@@ -74,6 +113,11 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(_summary(vault.import_file(args.source)), indent=2))
         elif args.command == "inspect":
             print(json.dumps(_summary(vault.inspect(args.session)), indent=2))
+        elif args.command == "scan":
+            if args.show_values and not sys.stdout.isatty():
+                raise CleanupError("Show contact values only in a private terminal.")
+            engine = Engine(build_rules(args.name_order), dict(args.mode))
+            _scan(vault.inspect(args.session), engine, args.show_values)
         elif args.command == "list-backups":
             print(json.dumps(vault.backup_ids()))
         elif args.command == "backup":
@@ -87,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
             write_download(args.out, exported.payload)
             print(f"Verified and exported {len(exported.contact_ids)} records. SHA-256 {exported.sha256}")
         return 0
-    except (StorageError, vcf.VcfError, keys.KeyError) as error:
+    except (CleanupError, StorageError, vcf.VcfError, keys.KeyError) as error:
         print(error, file=sys.stderr)
     except OSError:
         print("The local file operation failed. Check permissions, available space, and the vault path.", file=sys.stderr)

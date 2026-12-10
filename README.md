@@ -11,7 +11,7 @@ Private project for a privacy-focused cross-platform contact cleanup, migration 
 - ROADMAP.md: development sequencing and dependency candidates
 
 ## Status
-The browser status page is available from the milestone 1 foundation. Milestone 2 contact processing runs offline in the local CLI and uses an encrypted vault. Use synthetic data for development. See the [dependency audit](DEPENDENCY_AUDIT.md) and [progress](PROGRESS.md) for validation and platform limits.
+The local CLI uses an encrypted vault for offline VCF processing. Milestone 3A adds a read-only preview of name cleanup on verified imports. Use synthetic data for development. See the [dependency audit](DEPENDENCY_AUDIT.md) and [progress](PROGRESS.md) for validation and platform limits.
 
 ## Set up encrypted storage
 
@@ -34,6 +34,12 @@ The build downloads and verifies pinned sources. The CLI requires the resulting 
 6. Run `python -m contact_manager --vault PATH export SESSION_ID --all --out exported.vcf` for a full, original-version VCF. For a selected export, supply one or more `--contact ID` options. Selected records are exported in source order. Confirm destination import behavior and keep the original backup before using the export in another application.
 
 Backups and exports written to a destination are plaintext VCF. The CLI verifies the staged bytes and refuses to overwrite an existing path. Use a local filesystem that supports hard links. If an export is abruptly interrupted, remove any leftover private `.contact-export-*` directory in the chosen destination after checking its contents.
+
+### Preview name cleanup
+
+Run `python -m contact_manager --vault PATH scan SESSION_ID` after importing. The first JSON line identifies the verified snapshot. Each following line contains the internal contact ID, rule ID, affected property positions, confidence, evidence, and review mode. Use `--show-values` in a private terminal to see proposed before and after values. Avoid recording terminal output that contains names.
+
+`A` identifies proposals eligible for automatic correction, `P` requires approval, and `M` flags an issue for manual review. In this batch the scan previews all three without changing the vault or export. Use `--mode R001=P` to require approval for a more conservative run or `--mode R001=I` to ignore the rule. An override cannot bypass a rule's approval or manual-review requirement. Set `--name-order given-family` or `--name-order family-given` to check for an alternate display order. Import and export do not invoke cleanup, so migration-only use needs no scan.
 
 ### Recover access
 

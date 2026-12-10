@@ -50,3 +50,20 @@ In pull request run 48406852749, Linux and Windows passed. GitHub cancelled the 
 - The initial dependency scan flagged the build-only setuptools pin. Upgraded to 84.2.1 and reran the Python and npm advisories with no reported vulnerabilities.
 
 Remaining limits include provider import acceptance, Apple Silicon runner availability, signed installers, extended performance benchmarks, and power-loss guarantees on all destination filesystems. The independent reimport gate refuses output when vObject cannot reliably read it. After owner review, resolve any remaining platform limitations before beginning Milestone 3.
+
+## Milestone 3A name cleanup
+
+Batch 3A adds the reusable `Rule`, `Engine`, `Finding`, and evidence/change contracts (architecture 4, 6–8, F061–F062, F067, F072, F074 and the retained built-in part of F098). Rules consume original parsed cards and identify affected properties by original position. Findings are reproducible and carry an effective mode, confidence and source evidence. Per-scan overrides can require more review or ignore a rule. They cannot bypass approval. There are no new dependencies or vault schema changes.
+
+| Rules | Behavior covered |
+| --- | --- |
+| R001–R002 | Conservative casing on simple structured names and ASCII spacing. Contradictory casing is flagged for review. Declared non-English casing, special spelling, escaped whitespace and Unicode layout are protected. |
+| R003–R007 | Approval proposals for recognized affixes in structured names, two-word splits, reversal supported by a comma-marked display, and explicit nicknames. Existing destinations, conflicting annotations, and uncertain parsing trigger review. |
+| R008–R010 | Approval for supported Mc, O-apostrophe and corroborated particle casing. Manual review for missing structured family evidence, with mononym and business exemptions. Approval to remove standalone decorations or emoji. |
+| R127–R128 | Approval to align display text with structured names. Reordering requires an explicit display preference and matching name components. |
+| R135–R137 | Manual review for explicit placeholders. Propose safe corrections for repeated trailing punctuation or a leading embedded BOM only when removal exactly matches the structured display. |
+| R139, R145 | Preserve accented and international characters. Offer a display value from clear name or organization evidence on inspectable cards. Missing required fields in malformed cards remain quarantined. |
+
+The `scan` command reuses encrypted vault inspection and checksum verification. A blocking VCF issue prevents the scan. Default evidence omits raw values, and showing before and after values requires a private terminal. Scans are read-only, including findings eligible for automatic correction. Application, persisted decisions, undo and modified-contact export validation remain separate from the preview. Import and export do not call the cleanup engine. Phone, email, address, business, remaining field and duplicate rules stay with later approved batches.
+
+Linux x86-64 ran 59 tests with 58 passed and the native credential-store test skipped on that platform. New tests exercise every active rule, approval and ambiguity gates, Unicode preservation, deterministic report output, and quarantine and checksum failures. Integration tests compare the encrypted catalog, archive and independently verified export before and after scanning. The review PR records cross-platform CI. Apple Silicon and provider interoperability remain outstanding.
