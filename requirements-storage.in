@@ -6,3 +6,7 @@ vobject==0.9.12
 
 # Offline telephone parsing and numbering-plan metadata.
 phonenumbers==9.0.45
+
+# Bounded spreadsheet processing and hardened OOXML parsing.
+openpyxl==3.1.5
+defusedxml==0.7.1

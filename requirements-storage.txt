@@ -1,3 +1,9 @@
+defusedxml==0.7.1 \
+    --hash=sha256:a352e7e428770286cc899e2542b6cdaedb2b4953ff269a210103ec58f6198a61
+    # via -r requirements-storage.in
+et-xmlfile==2.0.0 \
+    --hash=sha256:7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa
+    # via openpyxl
 jaraco-classes==3.4.0 ; sys_platform == 'darwin' or sys_platform == 'win32' \
     --hash=sha256:47a024b51d0239c0dd8c8540c6c7f484be3b8fcf0b2d85c13825780d3b3f3acd \
     --hash=sha256:f662826b6bed8cace05e7ff873ce0f9283b5c924470fe664fff1c2f00f581790
@@ -20,6 +26,9 @@ more-itertools==11.2.1 ; sys_platform == 'darwin' or sys_platform == 'win32' \
     # via
     #   jaraco-classes
     #   jaraco-functools
+openpyxl==3.1.5 \
+    --hash=sha256:5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2
+    # via -r requirements-storage.in
 phonenumbers==9.0.45 \
     --hash=sha256:2bfce602d4256317daedaf54749d09c37dca6013f2d35b6c640b763206f93b80 \
     --hash=sha256:965de6fdf10f5f6f2278154ad461713204f75e197f9fa8244710c52808a48794

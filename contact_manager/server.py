@@ -10,7 +10,7 @@ from secrets import compare_digest
 from threading import Lock
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
-from . import keys, vcf
+from . import keys, spreadsheet_io, vcf
 from .storage import ImportSetup, StorageError, Vault
 from .workspace import Workspace, WorkspaceError
 
@@ -190,6 +190,17 @@ class LocalHandler(BaseHTTPRequestHandler):
             if self.path == "/api/import":
                 self._import(workspace)
                 return
+            if self.path == "/api/spreadsheet/download":
+                self._spreadsheet_download(workspace.spreadsheet_download(self._object(self._body("application/json", MAX_JSON_BYTES))))
+                return
+            if self.path in {"/api/spreadsheet/preview", "/api/spreadsheet/apply"}:
+                header = self.headers.get_all("X-Contact-Spreadsheet", [])
+                if len(header) != 1 or len(header[0]) > 2048:
+                    raise WorkspaceError("Choose the workbook and current session.")
+                metadata = self._object(header[0])
+                data = self._body("application/octet-stream", spreadsheet_io.MAX_UPLOAD)
+                self._json(workspace.spreadsheet_import(metadata, data, apply=self.path.endswith("/apply")))
+                return
             if self.path == "/api/session/export":
                 filename, exported = workspace.export(self._object(self._body("application/json", MAX_JSON_BYTES)))
                 self._reply(200, "application/octet-stream", exported.payload, **{
@@ -212,6 +223,9 @@ class LocalHandler(BaseHTTPRequestHandler):
             return
 
         url = urlsplit(self.path)
+        if url.path == "/api/spreadsheet/template" and not url.query:
+            self._spreadsheet_download(workspace.spreadsheet_template())
+            return
         if url.path == "/api/workspace" and not url.query:
             self._json(workspace.home())
             return
@@ -246,6 +260,12 @@ class LocalHandler(BaseHTTPRequestHandler):
             self._reply(200, "application/octet-stream", payload, **{
                 "Content-Disposition": "attachment; filename*=UTF-8''" + quote(archived.backup_name, safe=""),
             })
+
+    def _spreadsheet_download(self, result):
+        filename, content_type, payload = result
+        self._reply(200, content_type, payload, **{
+            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
+        })
 
 
 def main() -> None:

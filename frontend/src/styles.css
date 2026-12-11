@@ -261,3 +261,7 @@ tbody tr:hover, tbody .selected { background: var(--hover); }
 .status-line { margin-top: .75rem; }
 .import-panel .notice span { overflow-wrap: anywhere; }
 @media (max-width: 620px) { .comparison-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.spreadsheet-raw, .spreadsheet-preview { margin-top: 1rem; }
+.spreadsheet-changes > li > div { min-width: 0; width: 100%; overflow-wrap: anywhere; }
+.spreadsheet-changes dd { white-space: pre-wrap; }

@@ -7,7 +7,7 @@ from . import working
 from .merge_actions import _property_view
 from .storage import StorageError, Vault, _database
 
-KINDS = {"manual", "review", "merge", "undo", "restore_contact", "restore_session"}
+KINDS = {"manual", "review", "merge", "spreadsheet", "undo", "restore_contact", "restore_session"}
 _PAGE = 20
 
 
@@ -61,6 +61,7 @@ def page(vault: Vault, session: str, filters: dict[str, str]) -> dict:
         conn.execute("BEGIN")
         snapshot, _ = vault._verified_session(conn, session)
         originals = {record.id: record.card for record in snapshot.records}
+        originals.update(working._membership(conn, snapshot)[0])
         if working._installed(conn):
             for identifier, timestamp, label, undone, data in conn.execute(
                 "SELECT id, timestamp, kind, undone, changes FROM change_history "
@@ -98,15 +99,17 @@ def event(vault: Vault, session: str, filters: dict[str, str]) -> dict:
         timestamp, kind, undone, data = row
         entry = json.loads(data)
         originals = {record.id: record.card for record in original.records}
+        originals.update(working._membership(conn, original)[0])
         contacts = sorted(entry["cards"])
         start = (number - 1) * _PAGE
         details = []
         for contact in contacts[start:start + _PAGE]:
             before, after = _decode(originals, contact, entry["cards"][contact])
             merges = entry.get("merges", {}).get(contact, (None, None))
+            present_before, present_after = entry.get("presence", {}).get(contact, (True, True))
             details.append({"contact": contact, "name": _names(originals, contact),
-                            "before": [_property_view(prop) for prop in before.properties],
-                            "after": [_property_view(prop) for prop in after.properties],
+                            "before": [_property_view(prop) for prop in before.properties] if present_before else [],
+                            "after": [_property_view(prop) for prop in after.properties] if present_after else [],
                             "beforeSurvivor": merges[0], "afterSurvivor": merges[1]})
         decisions = list(entry["decisions"].values())
         # A full restore may affect many decisions. Page those as well.

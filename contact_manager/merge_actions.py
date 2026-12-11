@@ -37,7 +37,7 @@ def _direct(a: Card, b: Card) -> bool:
 
 
 def _dependency_block(state, survivor, source, current):
-    originals = {record.id: record.card for record in state.original.records}
+    originals = state.baselines()
     if source in state.merged.values():
         return "Choose the existing surviving contact as the survivor. Its absorbed sources stay bound to it."
     previous = [identifier for identifier, target in state.merged.items() if target == survivor]

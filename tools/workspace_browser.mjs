@@ -1,6 +1,6 @@
 /* Headless interaction verification with the installed Playwright runner. */
 import assert from "node:assert/strict";
-import {spawn} from "node:child_process";
+import {spawn, spawnSync} from "node:child_process";
 import {createRequire} from "node:module";
 import {readFile} from "node:fs/promises";
 import {createInterface} from "node:readline";
@@ -38,7 +38,7 @@ with TemporaryDirectory(prefix="contact-manager-browser-") as directory:
             pass
 `;
 
-test("review, merge, restore and export synthetic contacts in Chromium", {timeout: 60000}, async () => {
+test("review, merge, restore and reconcile synthetic contacts in Chromium", {timeout: 60000}, async () => {
   const server = spawn(process.env.CONTACT_MANAGER_PYTHON || "python", ["-c", serverCode], {stdio: ["ignore", "pipe", "inherit"]});
   const lines = createInterface({input: server.stdout});
   let browser;
@@ -210,6 +210,60 @@ test("review, merge, restore and export synthetic contacts in Chromium", {timeou
     const preserved = page.waitForEvent("download");
     await page.getByRole("button", {name: "Download original"}).click();
     assert.deepEqual(await readFile(await (await preserved).path()), mergedFixture);
+
+    await page.getByRole("button", {name: "Excel and CSV", exact: true}).click();
+    await page.getByLabel("Workbook scope").selectOption("selected");
+    await page.getByLabel("Search export contacts").fill("Taylor");
+    const workbookButton = page.getByRole("button", {name: "Download working XLSX"});
+    assert.equal(await workbookButton.isDisabled(), true);
+    await page.getByRole("checkbox", {name: "Taylor Vale"}).check();
+    const selectedWorkbook = page.waitForEvent("download");
+    await workbookButton.click();
+    assert.equal((await selectedWorkbook).suggestedFilename(), "working-contacts.xlsx");
+    await page.getByLabel("Workbook scope").selectOption("all");
+    const fullWorkbook = page.waitForEvent("download");
+    await workbookButton.click();
+    const contents = await readFile(await (await fullWorkbook).path());
+    const edited = spawnSync(process.env.CONTACT_MANAGER_PYTHON || "python", ["-c", `
+from io import BytesIO
+import sys
+from openpyxl import load_workbook
+workbook = load_workbook(BytesIO(sys.stdin.buffer.read()))
+sheet = workbook['Contacts']
+note = next(cell.column for cell in sheet[1] if cell.value == 'Notes')
+sheet.cell(2, note).value = None
+sheet.delete_rows(4)
+workbook.save(sys.stdout.buffer)
+`], {input: contents});
+    assert.equal(edited.status, 0, edited.stderr?.toString());
+    await page.getByLabel("XLSX workbook").setInputFiles({name: "edited-synthetic.xlsx", mimeType: "application/octet-stream", buffer: edited.stdout});
+    await page.getByRole("button", {name: "Preview workbook changes"}).click();
+    await page.getByText("1 edited · 0 added · 1 deleted · 1 cleared cells").waitFor();
+    await page.getByText("Delete Taylor Vale").waitFor();
+    const workbookApply = page.getByRole("button", {name: "Apply approved workbook changes"});
+    assert.equal(await workbookApply.isDisabled(), true);
+    await page.getByRole("checkbox", {name: /I approve all listed changes/}).check();
+    await workbookApply.click();
+    await page.getByText("Spreadsheet changes saved and all contacts rescanned.").waitFor();
+    await page.getByRole("button", {name: "Preview workbook changes"}).click();
+    await page.getByRole("alert").filter({hasText: "stale"}).waitFor();
+    await page.getByText("Raw original CSV", {exact: true}).click();
+    const csvButton = page.getByRole("button", {name: "Download raw original CSV"});
+    assert.equal(await csvButton.isDisabled(), true);
+    await page.getByRole("checkbox", {name: "I will open the CSV as text"}).check();
+    const csvDownload = page.waitForEvent("download");
+    await csvButton.click();
+    const csv = await readFile(await (await csvDownload).path(), "utf8");
+    assert.match(csv, /Original private synthetic note/);
+    assert.match(csv, /Taylor Vale/);
+    await page.getByRole("button", {name: "Change history", exact: true}).click();
+    await page.getByLabel("Action type").selectOption("spreadsheet");
+    await page.getByText(/Spreadsheet import #/).waitFor();
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", {name: "Undo last action"}).click();
+    await page.getByText("The last action was undone and findings were rechecked.").waitFor();
+    await page.getByRole("button", {name: "Contacts", exact: true}).click();
+    await page.getByRole("button", {name: "Taylor Vale", exact: true}).waitFor();
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
   } finally {

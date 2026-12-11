@@ -5,18 +5,21 @@ import {api, errorMessage, providers, readPref, writePref,
 import {Editor, emptyDraft} from "./editor";
 import {Review, ReviewStats} from "./review";
 import {Duplicates, ExportContacts, History} from "./session_tools";
+import {Spreadsheets} from "./spreadsheet";
 import "./styles.css";
 
-type Page = "dashboard" | "contacts" | "import" | "review" | "duplicates" | "history" | "export";
+type Page = "dashboard" | "contacts" | "import" | "review" | "duplicates" | "history" | "export" | "spreadsheet";
 const titles: Record<Page, string> = {dashboard: "Dashboard", contacts: "Contacts", import: "Import vCard",
-  review: "Cleanup review", duplicates: "Duplicates", history: "Change history", export: "Export vCard"};
+  review: "Cleanup review", duplicates: "Duplicates", history: "Change history", export: "Export vCard",
+  spreadsheet: "Excel and CSV"};
 const descriptions = {dashboard: "Manage your verified imports and saved sessions.",
   contacts: "Browse your working contacts and stage edits.",
   import: "Choose a source and keep a verified copy of the original.",
   review: "Review suggestions for the current working contacts.",
   duplicates: "Review and resolve directly supported pairs.",
   history: "Inspect the session’s saved changes and reversals.",
-  export: "Export all active contacts or an explicit selection."};
+  export: "Export all active contacts or an explicit selection.",
+  spreadsheet: "Download contact data or review changes from a workbook."};
 const themeOptions = ["system", "light", "dark"];
 
 function App() {
@@ -197,6 +200,9 @@ function App() {
         <button aria-current={page === "export" ? "page" : undefined} disabled={!active || importing}
           onClick={() => navigate("export")}>
           <span aria-hidden="true" className="nav-symbol">↓</span>Export vCard</button>
+        <button aria-current={page === "spreadsheet" ? "page" : undefined} disabled={importing}
+          onClick={() => navigate("spreadsheet")}>
+          <span aria-hidden="true" className="nav-symbol">▦</span>Excel and CSV</button>
         <button aria-current={page === "import" ? "page" : undefined} disabled={!!active || importing} onClick={() => navigate("import")}>
           <span aria-hidden="true" className="nav-symbol">＋</span>Import vCard</button>
       </nav>
@@ -244,6 +250,9 @@ function App() {
         {page === "history" && active && <History key={active.id + ":" + historyContact} active={active}
           contact={historyContact} busy={busy} undo={undo} restore={() => restore()}/>}
         {page === "export" && active && <ExportContacts key={active.id} active={active} refresh={refresh}/>}
+        {page === "spreadsheet" && <Spreadsheets key={active?.id ?? "template"} active={active} hasDrafts={!!draftCount}
+          saved={(updated, message) => {setSelected(null); saved(updated, message);}} started={refreshAfterImport}
+          refresh={refresh} setWorking={setImporting}/>}
         {page === "contacts" && active && <Contacts key={active.id} active={active} selected={selected}
           select={contact => {setSelected(contact); setHighlighted([]);}}
           highlighted={highlighted} reviewContact={id => openReview("", id)} historyContact={openHistory} restoreContact={restore}
