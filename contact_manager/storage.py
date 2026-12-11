@@ -319,6 +319,11 @@ class Vault:
             retired = {}
             if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'session_merges'").fetchone():
                 retired = dict(connection.execute("SELECT session_id, count(*) FROM session_merges GROUP BY session_id"))
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'spreadsheet_membership'").fetchone():
+                for session, count in connection.execute(
+                    "SELECT session_id, count(*) FROM spreadsheet_membership WHERE present = 0 GROUP BY session_id"
+                ):
+                    retired[session] = retired.get(session, 0) + count
             return tuple(SavedSession(identifier, filename, timestamp, count - retired.get(identifier, 0), setups.get(identifier))
                          for identifier, filename, timestamp, count in connection.execute(
                              """SELECT id, filename, imported_at,
@@ -349,7 +354,8 @@ class Vault:
             "SELECT filename, imported_at, digest FROM imports WHERE id = ?", (archived.id,)
         ).fetchone()
         rows = connection.execute(
-            "SELECT id, start, end FROM records WHERE session_id = ? ORDER BY ordinal", (archived.id,)
+            "SELECT id, start, end FROM records WHERE session_id = ? "
+            "AND NOT (ordinal < 0 AND start = -1 AND end = -1) ORDER BY ordinal", (archived.id,)
         ).fetchall()
         if session != (archived.filename, archived.imported_at, archived.sha256) or rows != [
             (record.id, record.card.start, record.card.end) for record in indexed
@@ -385,7 +391,7 @@ class Vault:
                 wanted = {_session_id(value) for value in selected}
                 records = tuple(record for record in snapshot.records if record.id in wanted)
                 if len(records) != len(wanted):
-                    raise StorageError("The selection contains contacts outside this import or retired by a merge.")
+                    raise StorageError("The selection includes contacts outside the active working records.")
             if state.modified:
                 payload = modified_export.render(data, original.records, records)
                 issues = vcf.inspect(payload).issues

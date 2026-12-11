@@ -60,7 +60,7 @@ def _line(prop: vcf.Property) -> bytes:
 def render(data: bytes, originals: tuple[Record, ...], records: tuple[Record, ...]) -> bytes:
     original_cards = {record.id: record.card for record in originals}
     changed = {record.id for record in records
-               if record.card.properties != original_cards[record.id].properties}
+               if record.id not in original_cards or record.card.properties != original_cards[record.id].properties}
     referenced = {id(prop) for record in records if record.id in changed for prop in record.card.properties}
     original_ids = {id(prop) for record in originals for prop in record.card.properties} if changed else set()
     raw_properties = _raw_properties(data, originals, referenced & original_ids)
@@ -123,8 +123,9 @@ def verify(output: bytes, data: bytes, originals: tuple[Record, ...], records: t
         expected = record.card
         if (actual.version, actual.properties) != (expected.version, expected.properties):
             raise vcf.VcfError("export-property-value-mismatch")
-        original = original_cards[record.id]
-        if expected.properties == original.properties and output[actual.start:actual.end] != data[original.start:original.end]:
+        original = original_cards.get(record.id)
+        if (original is not None and expected.properties == original.properties
+                and output[actual.start:actual.end] != data[original.start:original.end]):
             raise vcf.VcfError("export-untouched-record-byte-mismatch")
 
     # Verify unchanged physical property lines inside modified records too.

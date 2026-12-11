@@ -319,3 +319,9 @@ The independent parser can reject otherwise inspectable legacy layouts, such as 
 The GitHub Actions rerun for PR #9 passed on Linux (`ubuntu-latest`), Windows (`windows-latest`), and macOS Intel (`macos-26-intel`) at implementation commit `fcac646`. All three jobs built the frontend and ran the mandatory Python regression suite with SQLCipher. The Linux job also passed the npm and hash-pinned Python dependency audits. The rerun cleared the earlier billing blocker without application or test changes. [Successful CI rerun](https://github.com/scottwagner3/Contact-Manager/actions/runs/48786600229/attempts/3)
 
 Local Chromium workflow coverage is recorded above. Apple Silicon and provider interoperability remain outstanding validation requirements.
+
+## Milestone 5 · Excel and CSV integration
+
+### Checkpoint 1 · bounded workbook processing and encrypted membership
+
+Started from `26b2d62` after Milestone 4C merged. Added the recognized XLSX field model, a literal-text workbook writer, a bounded independent OOXML reader, signed working snapshots and row identities, and a read-only reconciliation plan. Added encrypted membership and immutable baselines for spreadsheet-added contacts so edits, deletions and additions can share the existing revision, history and sequential undo transaction. The original vCard index and bytes remain independently verified. The eight Milestone 4C tests passed locally. A synthetic standalone template row passed independent vCard validation. The authenticated API, workspace interface, focused spreadsheet tests, dependency audit and mandatory matrix are pending.
