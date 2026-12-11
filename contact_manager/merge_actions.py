@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, replace
 
-from . import duplicate_rules, merge_planning, working
+from . import merge_planning, working
 from .cleanup import Mode
 from .storage import StorageError
 from .vcf import Card, Property
@@ -28,11 +28,13 @@ def records(state: working.State) -> dict[str, Card]:
 def analyze(state: working.State) -> merge_planning.Analysis:
     if state.migration_only or any(issue.blocking for issue in state.original.issues):
         return merge_planning.Analysis((), (), 0)
-    return merge_planning.analyze(records(state))
+    profile = state.configuration.effective()
+    return merge_planning.analyze(records(state), overrides=profile.pair_modes(), phone_region=profile.phone_region)
 
 
-def _direct(a: Card, b: Card) -> bool:
-    matches = duplicate_rules.detect({"left": a, "right": b}).matches
+def _direct(a: Card, b: Card, profile) -> bool:
+    matches = merge_planning.evidence({"left": a, "right": b}, overrides=profile.pair_modes(),
+                                      phone_region=profile.phone_region).matches
     return bool(matches and matches[0].mode in {Mode.AUTOMATIC, Mode.APPROVAL})
 
 
@@ -41,8 +43,9 @@ def _dependency_block(state, survivor, source, current):
     if source in state.merged.values():
         return "Choose the existing surviving contact as the survivor. Its absorbed sources stay bound to it."
     previous = [identifier for identifier, target in state.merged.items() if target == survivor]
-    if previous and (not _direct(originals[survivor], current[source])
-                     or not all(_direct(originals[identifier], current[source]) for identifier in previous)):
+    profile = state.configuration.effective()
+    if previous and (not _direct(originals[survivor], current[source], profile)
+                     or not all(_direct(originals[identifier], current[source], profile) for identifier in previous)):
         return "Prior merge members lack direct evidence for this pair. Shared information from a prior merge is insufficient."
     return None
 

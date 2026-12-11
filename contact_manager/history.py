@@ -7,7 +7,7 @@ from . import working
 from .merge_actions import _property_view
 from .storage import StorageError, Vault, _database
 
-KINDS = {"manual", "review", "merge", "spreadsheet", "undo", "restore_contact", "restore_session"}
+KINDS = {"manual", "review", "merge", "spreadsheet", "settings", "undo", "restore_contact", "restore_session"}
 _PAGE = 20
 
 

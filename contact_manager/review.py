@@ -4,31 +4,23 @@ import json
 import re
 from collections import Counter
 from dataclasses import asdict, dataclass, replace
-from functools import lru_cache
 from hashlib import sha256
 
-from . import vcf, working
-from .cleanup import Engine, Finding, Mode
-from .rule_set import rules
+from . import preferences, vcf, working
+from .cleanup import Finding, Mode
 from .storage import StorageError
 
 PAGE_SIZE = 25
 MAX_SELECTION = 50
-_BOUNDARIES = ((10, "Names"), (25, "Phones"), (41, "Email"), (59, "Organizations"),
-               (83, "Addresses"), (105, "Duplicates"), (130, "Contact fields"), (155, "Data integrity"))
 _TERMINAL = {"accepted", "rejected", "skipped"}
 _LABEL_KEYS = {"TYPE", "HOME", "WORK", "PREF", "VOICE", "CELL", "FAX", "PAGER", "OTHER", "MOBILE"}
-
-
-@lru_cache(maxsize=1)
-def engine():
-    return Engine(rules())
 
 
 @dataclass(frozen=True, slots=True)
 class Candidate:
     row: dict
     finding: Finding
+    prior_declines: tuple[str, ...] = ()
 
 
 def _text(prop: vcf.Property) -> str:
@@ -112,7 +104,7 @@ def _row(contact: str, card: vcf.Card, revision: int, finding: Finding) -> dict:
     except StorageError:
         eligible = False
     return {"id": _fingerprint(contact, card, finding), "contact": contact, "revision": revision,
-            "rule": finding.rule_id, "category": next(label for limit, label in _BOUNDARIES if int(finding.rule_id[1:]) <= limit),
+            "rule": finding.rule_id, "category": preferences.category(finding.rule_id),
             "mode": finding.mode, "confidence": evidence.confidence, "reason": evidence.reason,
             "blockedBy": list(finding.blocked_by), "choices": list(evidence.choices), "eligible": eligible,
             "status": "pending",
@@ -126,13 +118,21 @@ def candidates(state: working.State) -> dict[str, Candidate]:
         return {}
     records = state.snapshot.records
     result = {}
-    for record, findings in zip(records, engine().scan_session(record.card for record in records), strict=True):
+    engine = preferences.engine(state.configuration.effective())
+    declining_contacts = {row["contact"] for row in state.decisions.values() if row["status"] in {"rejected", "skipped"}}
+    for record, findings in zip(records, engine.scan_session(record.card for record in records), strict=True):
         for finding in findings:
             row = _row(record.id, record.card, state.revisions.get(record.id, 0), finding)
-            decision = state.decisions.get(row["id"])
-            if decision and decision["status"] in {"rejected", "skipped"}:
-                row["status"] = decision["status"]
-            result[row["id"]] = Candidate(row, finding)
+            declined = []
+            if record.id in declining_contacts:
+                # A stricter preference can change a finding's mode without changing its evidence.
+                # Retain declines for the same evidence and blockers while preserving legacy IDs.
+                variants = (row["id"], *(_fingerprint(record.id, record.card, replace(finding, mode=mode))
+                                         for mode in (Mode.AUTOMATIC, Mode.APPROVAL) if mode != finding.mode))
+                declined = [key for key in variants if state.decisions.get(key, {}).get("status") in {"rejected", "skipped"}]
+                if declined:
+                    row["status"] = state.decisions[declined[0]]["status"]
+            result[row["id"]] = Candidate(row, finding, tuple(declined))
     return result
 
 
@@ -159,7 +159,7 @@ def page(rows, filters: dict[str, str]) -> dict:
     category, rule, contact, status = (filters.get(key, "") for key in ("category", "rule", "contact", "status"))
     if (
         not re.fullmatch(r"[1-9][0-9]{0,4}", number)
-        or category and category not in {label for _, label in _BOUNDARIES}
+        or category and category not in {spec["category"] for spec in preferences.rule_specs()}
         or rule and not re.fullmatch(r"R[0-9]{3}", rule)
         or status not in {"", "pending", "all", *_TERMINAL}
         or contact and not re.fullmatch(r"[a-f0-9-]{36}", contact)
@@ -171,7 +171,8 @@ def page(rows, filters: dict[str, str]) -> dict:
     offset = (int(number) - 1) * PAGE_SIZE
     return {"rows": selected[offset:offset + PAGE_SIZE], "total": len(selected),
             "pageSize": PAGE_SIZE, "rules": sorted({row["rule"] for row in rows}),
-            "categories": [name for _, name in _BOUNDARIES if any(row["category"] == name for row in rows)],
+            "categories": [name for name in dict.fromkeys(spec["category"] for spec in preferences.rule_specs())
+                           if any(row["category"] == name for row in rows)],
             "counts": counts(rows)}
 
 
@@ -201,6 +202,7 @@ def update(state: working.State, identifiers, status, choice, revisions) -> work
             updates[contact] = _apply(cards[contact], candidate.finding, choice)
             expected[contact] = rev
         previous = state.decisions.get(key)
+        decisions.update(dict.fromkeys(candidate.prior_declines))
         if previous and previous["status"] == "accepted":
             # Preserve approvals stored under the plain fingerprint by earlier builds.
             decisions[_approval_id(previous)] = previous

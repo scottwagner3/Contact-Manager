@@ -344,3 +344,9 @@ Native Excel and other spreadsheet editor interoperability have yet to be verifi
 ### Checkpoint 3 · Excel text escaping
 
 The XLSX reader and writer preserve literal escape markers and Excel-escaped UTF-16 characters. A synthetic regression covers both directions. The final local Linux suite ran 157 cases (156 passed, one platform skip), and Chromium passed on the corrected implementation. This checkpoint supersedes the earlier PR head for CI.
+
+## Milestone 6 · Settings, sessions and recovery
+
+### Checkpoint 1 · encrypted settings and session lifecycle
+
+Started from the Milestone 5 merge `b7c9129`. Added one Standard profile and encrypted per-session snapshots and overrides. Application settings include formatting, regional evidence, theme, text size, contrast, table and sidebar preferences and a retention review period. Cleanup queues, duplicate matching and merge revalidation, CLI scans and spreadsheet issue annotations read the session settings. Settings updates advance the session epoch while leaving contact values, prior approvals and contact undo intact. Added a persistent resume pointer and a per-vault workspace lock. Session deletion verifies and retains its original, and backup removal refuses any archive still required by a saved session. Backup publication and deletion serialize through the encrypted catalog. The existing 157-case Python suite passed locally with one expected native credential-store skip. Settings and storage screens, focused tests, Chromium and the mandatory matrix are pending.

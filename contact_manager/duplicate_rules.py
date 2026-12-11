@@ -132,7 +132,7 @@ def _phone_types(entry, linked):
     return labels
 
 
-def _profile(card):
+def _profile(card, phone_region=None):
     row, name, display = _names(card)
     kind, org = _kind(card, row, name, display)
     linked = defaultdict(set)
@@ -141,7 +141,7 @@ def _profile(card):
             label = normalized(entry.text)
             linked[entry.prop.group].add(label.removeprefix("_$!<").removesuffix(">!$_"))
     phones = defaultdict(set)
-    for item in phone_rules._context(card, None):
+    for item in phone_rules._context(card, phone_region):
         if item.identity:
             phones[item.identity].update(_phone_types(item.entry, linked))
     locations = []
@@ -247,9 +247,9 @@ def _classify(a, b, shared_phones, shared_emails):
     return None
 
 
-def detect(cards: Mapping[str, Card]) -> Detection:
+def detect(cards: Mapping[str, Card], *, phone_region=None) -> Detection:
     """Return directly supported pairs. Shared keys are evidence, never edges to traverse."""
-    profiles = {identifier: _profile(card) for identifier, card in sorted(cards.items())}
+    profiles = {identifier: _profile(card, phone_region) for identifier, card in sorted(cards.items())}
     buckets = defaultdict(list)
     uids = defaultdict(list)
     for identifier, profile in profiles.items():
