@@ -6,7 +6,8 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from . import address_rules, email_rules, keys, organization_rules, phone_rules, remaining_rules, vcf
+from . import (address_rules, email_rules, keys, merge_planning, organization_rules,
+               phone_rules, remaining_rules, repeated_fields, vcf)
 from .cleanup import CleanupError, Engine, Mode
 from .name_rules import NameOrder, build_rules
 from .storage import Snapshot, StorageError, Vault, write_download
@@ -74,11 +75,13 @@ def _summary(snapshot) -> dict:
     }
 
 
-def _scan(snapshot: Snapshot, engine: Engine, show_values: bool) -> None:
+def _scan(snapshot: Snapshot, engine: Engine, show_values: bool, pair_modes) -> None:
     if any(issue.blocking for issue in snapshot.issues):
         raise CleanupError("Resolve the import integrity issues before running cleanup.")
+    cards = {record.id: record.card for record in snapshot.records}
+    pairs = merge_planning.analyze(cards, overrides=pair_modes)
     print(json.dumps({"session": snapshot.id, "sha256": snapshot.sha256, "contacts": len(snapshot.records)}))
-    scans = engine.scan_session(record.card for record in snapshot.records)
+    scans = engine.scan_session(cards.values())
     for record, findings in zip(snapshot.records, scans, strict=True):
         for finding in findings:
             evidence = finding.evidence
@@ -91,11 +94,39 @@ def _scan(snapshot: Snapshot, engine: Engine, show_values: bool) -> None:
                 "fields": [asdict(field) for field in evidence.fields],
                 "has_proposal": bool(evidence.changes or evidence.choices),
             }
+            if finding.blocked_by:
+                result["blocked_by"] = finding.blocked_by
             if evidence.choices:
                 result["choices"] = evidence.choices
             if show_values and evidence.changes:
                 result["changes"] = [asdict(change) for change in evidence.changes]
             print(json.dumps(result))
+
+    for notice in pairs.notices:
+        print(json.dumps({"contact": notice.contact, "rule": notice.rule, "mode": Mode.MANUAL,
+                          "reason": notice.reason, "has_proposal": False}))
+    for pair in pairs.pairs:
+        print(json.dumps(_pair_report(pair, cards, show_values)))
+
+
+def _pair_report(pair, cards, show_values):
+    match = pair.match
+    result = {
+        "contact": match.contacts[0], "other_contact": match.contacts[1], "rule": match.rules[0],
+        "rules": match.rules, "mode": match.mode, "reason": match.reason, "has_proposal": bool(pair.retained),
+    }
+    if pair.retained:
+        result["retained"] = [asdict(item) for item in pair.retained]
+        result["conflicts"] = [asdict(conflict) for conflict in pair.conflicts]
+        result["review_next_pair"] = pair.review_next_pair
+        if show_values:
+            result["original_values"] = [
+                {"source": asdict(source), "value": prop.text}
+                for item in pair.retained for source in item.sources
+                if (prop := cards[source.contact].properties[source.field.index]).name != "PHOTO"
+                and prop.text is not None and len(prop.text) <= 4096
+            ]
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -134,9 +165,12 @@ def main(argv: list[str] | None = None) -> int:
                 *address_rules.build_rules(args.region_style, args.street_style),
                 *organization_rules.build_rules(),
                 *remaining_rules.build_rules(),
+                *repeated_fields.build_rules(),
             )
-            engine = Engine(rules, dict(args.mode))
-            _scan(vault.inspect(args.session), engine, args.show_values)
+            modes = dict(args.mode)
+            pair_modes = {rule: modes.pop(rule) for rule in merge_planning.MATCH_MODES if rule in modes}
+            engine = Engine(rules, modes)
+            _scan(vault.inspect(args.session), engine, args.show_values, pair_modes)
         elif args.command == "list-backups":
             print(json.dumps(vault.backup_ids()))
         elif args.command == "backup":

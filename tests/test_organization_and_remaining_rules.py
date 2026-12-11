@@ -61,8 +61,10 @@ class Batch3CTests(unittest.TestCase):
         self.assertFalse(self.findings(source, "R009"))
         explicit = vcard("Cedar Lantern Inc.;;;;", "Cedar Lantern Inc.", "KIND:org",
                          "ORG:Cedar Lantern Inc.;Operations", version="4.0")
-        self.assert_changes("R043", explicit, [], Mode.MANUAL)
-        self.assertNotIn("R047", {rule.id for rule in self.rules})
+        self.assertFalse(self.findings(explicit, "R043"))
+        self.assert_changes("R047", explicit, [("N", ";;;;")])
+        person = vcard("North;Avery;;;", "Avery North", "ORG:Avery North")
+        self.assertFalse(self.findings(person, "R047"))
 
     def test_title_department_and_location_proposals_are_bounded(self):
         name = "North;Avery — Title: Lead Engineer;;;"

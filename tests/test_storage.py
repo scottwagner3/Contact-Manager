@@ -255,6 +255,38 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(self.vault.export(snapshot.id, selected=None).payload, data)
 
 
+    def test_duplicate_scan_preserves_encrypted_files_and_independent_export(self):
+        first = vcard("North;Avery;;;", "Avery North", "EMAIL:synthetic@example.invalid",
+                      "BDAY:--0229", "NOTE:Synthetic original", "UID:synthetic-shared",
+                      "URL:https://example.org", "URL:https://example.org", "X-SYNTHETIC:Keep this")
+        second = vcard("North;Avery;;;", "Avery North", "EMAIL:synthetic@EXAMPLE.INVALID",
+                       "BDAY:20000228", "NOTE:Synthetic additional", "UID:synthetic-shared",
+                       "EMAIL:synthetic@example.invalid", "PHOTO;ENCODING=b;TYPE=PNG:iVBORw0KGgo=")
+        data = first + second
+        snapshot = self.import_data(data)
+        files = (self.vault.catalog, self.vault._archive_path(snapshot.id))
+        encrypted = tuple(path.read_bytes() for path in files)
+        args = ["--vault", str(self.vault.directory), "--recovery", "scan", snapshot.id]
+        with patch.object(keys, "prompt_code", return_value=self.key), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main(args), 0)
+        _, *findings = [json.loads(line) for line in output.getvalue().splitlines()]
+        plan, = [finding for finding in findings if finding.get("other_contact")]
+        self.assertEqual(plan["rules"], ["R086", "R094"])
+        self.assertEqual(plan["mode"], "P")
+        self.assertTrue(plan["has_proposal"])
+        self.assertTrue(any(c["rule"] == "R097" and c["requires_resolution"] for c in plan["conflicts"]))
+        self.assertEqual(sum(finding["rule"] == "R143" for finding in findings), 2)
+        overlap, = [finding for finding in findings if finding["rule"] == "R027"]
+        self.assertIn("R033", overlap["blocked_by"])
+        self.assertEqual(overlap["mode"], "P")
+        for value in ("synthetic@example.invalid", "Synthetic original", "Keep this", "iVBORw0KGgo="):
+            self.assertNotIn(value, output.getvalue())
+        self.assertEqual(tuple(path.read_bytes() for path in files), encrypted)
+        self.assertEqual(self.vault.original(snapshot.id)[1], data)
+        exported = self.vault.export(snapshot.id, selected=None, acknowledge_warnings=True)
+        self.assertEqual(exported.payload, data)
+
+
 class KeyTests(unittest.TestCase):
     def test_init_generates_key_and_requires_matching_confirmation(self):
         class Terminal(io.StringIO):

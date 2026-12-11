@@ -45,6 +45,8 @@ Phone findings default to international display, such as `+1 306 555 0123`. Choo
 
 Postal findings abbreviate regions, street suffixes and directions by default. Set `--region-style full` or `--street-style full` to expand the supported abbreviations. Email and postal checks validate supported syntax offline. They cannot establish delivery, ownership, geography, or a missing postal code.
 
+Duplicate review uses original, verified records. Pair reports have an `other_contact` ID. A proposed pair lists retained property references, both sources when an occurrence is shared, and alternatives requiring resolution. Ambiguous pairs and crowded match keys go to manual review. Findings with `blocked_by` need review and a fresh scan before any later composition. Pair previews and single-contact findings are read-only, and the default report omits field values.
+
 ### Recover access
 
 Use `--recovery` with a saved code when the operating system credential is unavailable or the vault has moved. On Windows and macOS, `python -m contact_manager --vault PATH recover-key` verifies the existing catalog before replacing the OS credential. If the catalog is damaged, `list-backups` lists the separate original IDs and `backup` recovers each verified original with the saved code. Copy the complete encrypted vault while the CLI is idle to protect against disk loss. Recovery requires the saved code or the corresponding OS credential.
