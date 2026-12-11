@@ -220,3 +220,13 @@ The combined synthetic regressions cover identical and probable duplicates, unsa
 The final hardening checkpoint caps each analysis at 100,000 pair comparisons and 200,000 input-property references across its previews. Omitted comparisons or previews are explicitly flagged for manual review. A custom telephone label with uncertain meaning requires independent corroboration. Compatible repeated properties, such as an extra email alongside an identical one, retain their unique and shared occurrences without a conflict.
 
 The crowded 50,000-contact case emitted 50,000 value-free review notices. Groups above 24 contacts and contacts reaching 24 candidate partners use bounded review. Real-world latency, large-photo workloads and provider behavior still need validation. The CLI accepts stricter modes for matching rules. Mandatory preview conflict and UID safeguards remain active regardless of matching preferences.
+
+## Milestone 4A contact workspace
+
+### Checkpoint 1 · verified workspace API
+
+Started from the Milestone 3D merge at `c6790d8`. Added browser uploads to the existing vault import transaction. Each upload is archived and checksum-verified before its working records and setup metadata are indexed. Legacy CLI imports still reopen. One active session is enforced by the server. Browsing uses a verified snapshot and exposes source positions, linked labels and protected metadata.
+
+API requests use a per-launch capability supplied through the private launch URL. The public application shell contains no secret. POST requests additionally require exact origin and host checks and a distinct CSRF token. The browser can validate structured drafts against an original snapshot without persisting changes. Where applicable, draft warnings reuse the existing cleanup engine. A blocking import issue disables staging while keeping the original recoverable.
+
+Six workspace integration tests passed, including authentication, search, malformed imports, migration-only bypass, unchanged encrypted files and exact VCF download/export. The frontend connection, interaction tests and mandatory matrix are next.

@@ -1,0 +1,299 @@
+"""Read-only contact projections and draft validation over a verified vault session."""
+
+import re
+import unicodedata
+from dataclasses import asdict, dataclass, replace
+from functools import lru_cache
+
+from . import email_rules, name_rules, phone_rules, remaining_rules
+from .cleanup import Engine
+from .contact_fields import split_value, unescape
+from .storage import ImportSetup, Snapshot, Vault
+from .vcf import Card, Property
+
+EDITABLE = frozenset({"FN", "N", "NICKNAME", "ORG", "TITLE", "ROLE", "TEL", "EMAIL",
+                      "ADR", "URL", "BDAY", "ANNIVERSARY", "IMPP", "NOTE", "CATEGORIES"})
+PARTS = {"N": 5, "ADR": 7, "ORG": None}
+REPEATABLE = {"TEL", "EMAIL", "ADR", "URL", "IMPP", "NOTE", "CATEGORIES", "ORG", "TITLE", "ROLE"}
+MAX_DRAFT_EDITS = 200
+MAX_EDITOR_CHARS = 4096
+MAX_DETAIL_FIELDS = 500
+_LABEL = re.compile(r"[A-Za-z0-9-]{1,40}")
+_SEARCH_FIELDS = EDITABLE | {"RELATED"}
+
+
+class WorkspaceError(ValueError):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+def _key(value: str) -> str:
+    return unicodedata.normalize("NFC", value.casefold())
+
+
+def _searchable(value: str) -> str:
+    return _key(unescape(value).replace(";", " "))
+
+
+def _escaped(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("\n", "\\n").replace(",", "\\,").replace(";", "\\;")
+
+
+def _parts(prop: Property) -> list[str] | None:
+    if prop.text is None or len(prop.text) > MAX_EDITOR_CHARS or prop.name not in EDITABLE:
+        return None
+    # Legacy encoding and explicitly typed/grouped properties can carry
+    # serialization requirements which the editor must preserve.
+    if any(key not in {"TYPE", "PREF"} and not (not value and key in {"HOME", "WORK", "PREF", "VOICE", "CELL", "FAX"})
+           for key, value in prop.parameters):
+        return None
+    if prop.name in PARTS:
+        pieces = split_value(prop.text, ";")
+        count = PARTS[prop.name]
+        if count is not None and len(pieces) != count or len(pieces) > 20:
+            return None
+        if any(len(split_value(part, ",")) != 1 for part in pieces):
+            return None
+        return [unescape(part) for part in pieces]
+    if prop.name in {"NICKNAME", "CATEGORIES"}:
+        return [unescape(value) for value in split_value(prop.text, ",")] if prop.text else [""]
+    if prop.name in {"TEL", "EMAIL", "URL", "IMPP", "BDAY", "ANNIVERSARY"}:
+        return [prop.text] if "\\" not in prop.text else None
+    return [unescape(prop.text)]
+
+
+def _field(index: int, prop: Property, linked: dict[str, list[str]]) -> dict:
+    labels = [value.decode("utf-8", "replace").strip('"') if value else key
+              for key, value in prop.parameters if key == "TYPE" or not value]
+    pieces = _parts(prop)
+    return {
+        "index": index, "name": prop.name, "group": prop.group, "parts": pieces,
+        "label": ", ".join(labels + linked.get(prop.group, [])), "editable": pieces is not None,
+        "parameters": [[key, value.decode("utf-8", "replace")] for key, value in prop.parameters],
+        "original": prop.text[:MAX_EDITOR_CHARS] if prop.text is not None else None,
+        "truncated": prop.text is not None and len(prop.text) > MAX_EDITOR_CHARS,
+        "binaryBytes": len(prop.value) if prop.text is None else None,
+    }
+
+
+def _linked_labels(card: Card) -> dict[str, list[str]]:
+    labels: dict[str, list[str]] = {}
+    for prop in card.properties:
+        if prop.name == "X-ABLABEL" and prop.group and prop.text is not None:
+            clean = unescape(prop.text[:MAX_EDITOR_CHARS]).removeprefix("_$!<").removesuffix(">!$_")
+            labels.setdefault(prop.group, []).append(clean)
+    return labels
+
+
+def _first(card: Card, name: str) -> str:
+    return next((unescape(prop.text[:MAX_EDITOR_CHARS]) for prop in card.properties
+                 if prop.name == name and prop.text), "")
+
+
+def _summary(identifier: str, card: Card) -> dict:
+    display, org, phone, email = (_first(card, name) for name in ("FN", "ORG", "TEL", "EMAIL"))
+    names = name_rules.Names.read(card)
+    kind = _first(card, "KIND").casefold()
+    category = "business" if kind == "org" or (not kind and not names.person) else (
+        "person" if kind in {"", "individual"} else "other")
+    return {"id": identifier, "name": display or names.display() or org or "Unnamed contact",
+            "organization": org.split(";", 1)[0], "phone": phone, "email": email, "kind": category}
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveSession:
+    snapshot: Snapshot
+    setup: ImportSetup | None
+    cards: dict[str, Card]
+    summaries: tuple[dict, ...]
+    search_values: dict[str, tuple[str, ...]]
+
+    @classmethod
+    def from_snapshot(cls, snapshot: Snapshot, setup: ImportSetup | None):
+        cards = {record.id: record.card for record in snapshot.records}
+        summaries = tuple(_summary(identifier, card) for identifier, card in cards.items())
+        keywords = {identifier: tuple(_searchable(prop.text) for prop in card.properties
+                                      if prop.name in _SEARCH_FIELDS and prop.text)
+                    for identifier, card in cards.items()}
+        return cls(snapshot, setup, cards, summaries, keywords)
+
+    def public(self) -> dict:
+        snapshot = self.snapshot
+        return {"id": snapshot.id, "basis": snapshot.sha256, "filename": snapshot.filename,
+                "name": self.setup.name if self.setup else snapshot.filename,
+                "imported_at": snapshot.imported_at, "contacts": len(self.cards),
+                "issues": [asdict(issue) for issue in snapshot.issues], "backup_name": snapshot.backup_name,
+                "setup": asdict(self.setup) if self.setup else None}
+
+    def get_card(self, identifier) -> Card:
+        card = self.cards.get(identifier) if isinstance(identifier, str) else None
+        if card is None:
+            raise WorkspaceError("That contact does not belong to the active session.", 404)
+        return card
+
+    def detail(self, identifier: str) -> dict:
+        card = self.get_card(identifier)
+        linked = _linked_labels(card)
+        return {"id": identifier, "version": card.version, "basis": self.snapshot.sha256,
+                "fields": [_field(i, prop, linked) for i, prop in enumerate(card.properties[:MAX_DETAIL_FIELDS])],
+                "omittedFields": max(0, len(card.properties) - MAX_DETAIL_FIELDS)}
+
+    def browse(self, options: dict[str, str]) -> dict:
+        search = options.get("search", "")
+        sort = options.get("sort", "name")
+        direction = options.get("direction", "asc")
+        category = options.get("filter", "all")
+        page = options.get("page", "1")
+        if (len(search) > 200 or sort not in {"name", "organization", "email"}
+                or direction not in {"asc", "desc"} or category not in
+                {"all", "person", "business", "other", "missing-phone", "missing-email"}
+                or not re.fullmatch(r"[1-9][0-9]{0,4}", page)):
+            raise WorkspaceError("Choose valid contact search, filter and sort options.")
+        words = _key(search).split()
+        rows = []
+        for row in self.summaries:
+            if category.startswith("missing-"):
+                if row[category.removeprefix("missing-")]:
+                    continue
+            elif category != "all" and row["kind"] != category:
+                continue
+            if all(any(word in text for text in self.search_values[row["id"]]) for word in words):
+                rows.append(row)
+        rows.sort(key=lambda row: (_key(row[sort]), row["id"]), reverse=direction == "desc")
+        start = (int(page) - 1) * 30
+        return {"total": len(rows), "page": int(page), "pageSize": 30, "contacts": rows[start:start + 30]}
+
+
+class Workspace:
+    def __init__(self, vault: Vault):
+        self.vault = vault
+        self.active: ActiveSession | None = None
+
+    def home(self) -> dict:
+        return {"active": self.active.public() if self.active else None,
+                "sessions": [asdict(saved) for saved in self.vault.sessions()]}
+
+    def require_active(self, identifier) -> ActiveSession:
+        if not self.active or identifier != self.active.snapshot.id:
+            raise WorkspaceError("Open the matching session first.", 409)
+        return self.active
+
+    def _require_closed(self):
+        if self.active is not None:
+            raise WorkspaceError("Close the active session before opening another.", 409)
+
+    def open(self, identifier):
+        self._require_closed()
+        saved = next((item for item in self.vault.sessions() if item.id == identifier), None)
+        if saved is None:
+            raise WorkspaceError("That saved session could not be found.", 404)
+        self.active = ActiveSession.from_snapshot(self.vault.inspect(saved.id), saved.setup)
+        return self.active.public()
+
+    def import_bytes(self, filename: str, data: bytes, setup: ImportSetup):
+        self._require_closed()
+        self.active = ActiveSession.from_snapshot(self.vault.import_bytes(filename, data, setup=setup), setup)
+        return self.active.public()
+
+    def close(self, identifier):
+        self.require_active(identifier)
+        self.active = None
+        return {"closed": True}
+
+    def validate_draft(self, payload: dict):
+        active = self.require_active(payload.get("session"))
+        if payload.get("basis") != active.snapshot.sha256:
+            raise WorkspaceError("The verified source changed. Reopen the contact and review the draft.", 409)
+        if any(issue.blocking for issue in active.snapshot.issues):
+            raise WorkspaceError("Import integrity issues must be resolved before staging edits.", 409)
+        card = active.get_card(payload.get("contact"))
+        edited, targets = _validated_preview(card, payload.get("edits"))
+        warnings = []
+        if not active.setup or active.setup.intent == "cleanup":
+            for finding in _checks().scan(edited):
+                for field in finding.evidence.fields:
+                    if field.index in targets:
+                        warnings.append({"edit": targets[field.index], "rule": finding.rule_id,
+                                         "message": finding.evidence.reason})
+                        break
+        return {"state": "staged", "warnings": warnings}
+
+
+@lru_cache(maxsize=1)
+def _checks():
+    ids = {"R015", "R023", "R038", "R112", "R113"}
+    return Engine(rule for rule in (*phone_rules.build_rules(), *email_rules.build_rules(), *remaining_rules.build_rules())
+                  if rule.id in ids)
+
+
+def _edit_value(name: str, values) -> str:
+    if (not isinstance(values, list) or not 1 <= len(values) <= 20
+            or any(not isinstance(value, str) or len(value) > MAX_EDITOR_CHARS
+                   or any((ord(char) < 32 and char != "\n") or 127 <= ord(char) <= 159
+                          or 0xD800 <= ord(char) <= 0xDFFF for char in value)
+                   or ("\n" in value and name != "NOTE") for value in values)
+            or sum(map(len, values)) > MAX_EDITOR_CHARS):
+        raise WorkspaceError(f"Review the size and characters of the {name} field.", 422)
+    fixed = PARTS.get(name)
+    if (fixed is not None and len(values) != fixed
+            or name not in PARTS and name not in {"CATEGORIES", "NICKNAME"} and len(values) != 1):
+        raise WorkspaceError(f"Review the number of components of the {name} field.", 422)
+    if not any(value.strip() for value in values):
+        raise WorkspaceError(f"Add a value to {name} or remove that field.", 422)
+    if name in PARTS:
+        return ";".join(map(_escaped, values))
+    if name in {"CATEGORIES", "NICKNAME"}:
+        return ",".join(map(_escaped, values))
+    if name in {"TEL", "EMAIL", "URL", "IMPP", "BDAY", "ANNIVERSARY"}:
+        return values[0]
+    return _escaped(values[0])
+
+
+def _validated_preview(card: Card, edits) -> tuple[Card, dict[int, int]]:
+    if not isinstance(edits, list) or len(edits) > MAX_DRAFT_EDITS:
+        raise WorkspaceError("Stage up to 200 changes for one contact at a time.", 422)
+    originals = list(card.properties)
+    updates = {}
+    additions = []
+    for step, edit in enumerate(edits):
+        if not isinstance(edit, dict) or set(edit) != {"name", "index", "parts", "label"}:
+            raise WorkspaceError("The draft contains an invalid change.", 422)
+        name, index, values, label = (edit[key] for key in ("name", "index", "parts", "label"))
+        if not isinstance(name, str) or name not in EDITABLE:
+            raise WorkspaceError("Protected properties cannot be edited.", 422)
+        if index is None:
+            if values is None or label is not None and (
+                not isinstance(label, str) or name not in {"TEL", "EMAIL", "ADR"} or not _LABEL.fullmatch(label)
+            ):
+                raise WorkspaceError("Use an optional label tag with letters, digits or hyphens.", 422)
+            value = _edit_value(name, values)
+            params = (("TYPE", label.encode("ascii")),) if label else ()
+            additions.append((step, Property("", name, params, value.encode("utf-8"), value)))
+        else:
+            if (type(index) is not int or not 0 <= index < len(originals) or index in updates
+                    or originals[index].name != name or _parts(originals[index]) is None or label is not None):
+                raise WorkspaceError("The source field or its metadata is protected or out of date.", 422)
+            old = originals[index]
+            if values is None:
+                if old.group:
+                    raise WorkspaceError("A linked field must stay with its original group.", 422)
+                updates[index] = (step, None)
+            else:
+                value = _edit_value(name, values)
+                updates[index] = (step, replace(old, value=value.encode("utf-8"), text=value))
+    planned = []
+    targets = {}
+    for step, prop in [*(updates.get(i, (None, prop)) for i, prop in enumerate(originals)), *additions]:
+        if prop is not None:
+            if step is not None:
+                targets[len(planned)] = step
+            planned.append(prop)
+    required = {"N"} if card.version == "2.1" else {"N", "FN"} if card.version == "3.0" else {"FN"}
+    if not required <= {prop.name for prop in planned if not prop.group and prop.text}:
+        raise WorkspaceError("Keep the required display or structured name fields.", 422)
+    for _, prop in additions:
+        if (prop.name not in REPEATABLE and not (prop.name == "FN" and card.version == "4.0")
+                and sum(item.name == prop.name for item in planned) > 1):
+            raise WorkspaceError(f"{prop.name} already exists. Edit that field instead.", 422)
+    return replace(card, properties=tuple(planned)), targets

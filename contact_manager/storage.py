@@ -116,6 +116,41 @@ def _session_id(value: str) -> str:
         raise StorageError("Invalid session or contact identifier.") from None
 
 
+PROVIDERS = frozenset({"icloud", "outlook", "google", "android", "generic", "unknown"})
+
+
+@dataclass(frozen=True, slots=True)
+class ImportSetup:
+    name: str
+    source: str
+    destination: str
+    intent: str
+
+    def __post_init__(self):
+        if not isinstance(self.name, str) or not 1 <= len(self.name.strip()) <= 120 or not self.name.isprintable():
+            raise StorageError("Enter a session name of at most 120 printable characters.")
+        if (not isinstance(self.source, str) or self.source not in PROVIDERS
+                or not isinstance(self.destination, str) or self.destination not in PROVIDERS
+                or self.intent not in ("cleanup", "migration")):
+            raise StorageError("Choose a source, destination and workflow from the available options.")
+
+
+@dataclass(frozen=True, slots=True)
+class SavedSession:
+    id: str
+    filename: str
+    imported_at: str
+    contacts: int
+    setup: ImportSetup | None
+
+
+def validate_filename(filename: str) -> None:
+    if (not isinstance(filename, str) or not 1 <= len(filename) <= 255
+            or not filename.isprintable() or any(character in filename for character in "/\\:")
+            or Path(filename).suffix.lower() not in {".vcf", ".vcard"}):
+        raise StorageError("Choose a .vcf or .vcard file with a valid filename.")
+
+
 @dataclass(frozen=True, slots=True)
 class Record:
     id: str
@@ -239,27 +274,53 @@ class Vault:
         )
 
     def import_file(self, source: Path) -> Snapshot:
-        self.verify_key()
-        if source.suffix.lower() not in {".vcf", ".vcard"} or not source.is_file():
+        validate_filename(source.name)
+        if not source.is_file():
             raise StorageError("Choose a regular .vcf or .vcard file.")
         with source.open("rb") as stream:
             data = stream.read(vcf.MAX_FILE_BYTES + 1)
+        return self.import_bytes(source.name, data)
+
+    def import_bytes(self, filename: str, data: bytes, *, setup: ImportSetup | None = None) -> Snapshot:
+        """Verify and archive exact input bytes before writing the working index."""
+        validate_filename(filename)
         if len(data) > vcf.MAX_FILE_BYTES:
             raise StorageError("The VCF exceeds the import size limit.")
+        self.verify_key()
         session_id = str(uuid.uuid4())
         timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         digest = _digest(data)
-        self._backup(session_id, source.name, timestamp, digest, data)
+        self._backup(session_id, filename, timestamp, digest, data)
         inspection = vcf.inspect(data)
         records = self._index(session_id, inspection)
         with _database(self.catalog, self.key, "rw") as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            connection.execute("INSERT INTO imports VALUES (?, ?, ?, ?)", (session_id, source.name, timestamp, digest))
+            connection.execute("INSERT INTO imports VALUES (?, ?, ?, ?)", (session_id, filename, timestamp, digest))
             connection.executemany(
                 "INSERT INTO records VALUES (?, ?, ?, ?, ?)",
                 [(session_id, n, record.id, record.card.start, record.card.end) for n, record in enumerate(records)],
             )
-        return Snapshot(session_id, source.name, timestamp, digest, records, inspection.issues)
+            if setup is not None:
+                connection.execute("""CREATE TABLE IF NOT EXISTS import_setup (
+                    session_id TEXT PRIMARY KEY REFERENCES imports(id), name TEXT NOT NULL,
+                    source TEXT NOT NULL, destination TEXT NOT NULL, intent TEXT NOT NULL
+                )""")
+                connection.execute("INSERT INTO import_setup VALUES (?, ?, ?, ?, ?)",
+                                   (session_id, setup.name, setup.source, setup.destination, setup.intent))
+        return Snapshot(session_id, filename, timestamp, digest, records, inspection.issues)
+
+    def sessions(self) -> tuple[SavedSession, ...]:
+        self._private()
+        with _database(self.catalog, self.key, "ro") as connection:
+            setups = {}
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'import_setup'").fetchone():
+                setups = {identifier: ImportSetup(*fields) for identifier, *fields in connection.execute(
+                    "SELECT session_id, name, source, destination, intent FROM import_setup")}
+            return tuple(SavedSession(identifier, filename, timestamp, count, setups.get(identifier))
+                         for identifier, filename, timestamp, count in connection.execute(
+                             """SELECT id, filename, imported_at,
+                             (SELECT count(*) FROM records WHERE session_id = imports.id)
+                             FROM imports ORDER BY imported_at DESC, id DESC"""))
 
     def backup_ids(self) -> tuple[str, ...]:
         self._private()
