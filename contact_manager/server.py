@@ -3,6 +3,7 @@
 import argparse
 import json
 import re
+import re
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,6 +26,30 @@ MAX_JSON_BYTES = 1024 * 1024
 MAX_CONNECTIONS = 16
 SOCKET_IDLE_SECONDS = 5
 UPLOAD_SECONDS = 30
+_TRACKED = {"/api/import", "/api/session/open", "/api/review/automatic", "/api/session/export",
+            "/api/session/export/preview", "/api/session/export/report", "/api/spreadsheet/download"}
+
+
+class Operation:
+    def __init__(self, identifier):
+        self.id = identifier
+        self.lock = Lock()
+        self.stage = "Preparing local operation…"
+        self.cancellable = True
+        self.cancelling = False
+
+    def advance(self, stage, *, cancellable=True, cancelled="Operation cancelled. No output was delivered."):
+        with self.lock:
+            if self.cancelling:
+                raise WorkspaceError(cancelled, 409)
+            self.stage, self.cancellable = stage, cancellable
+
+    def status(self, *, cancel=False):
+        with self.lock:
+            if cancel and self.cancellable:
+                self.cancelling = True
+            return {"stage": self.stage, "cancellable": self.cancellable and not self.cancelling,
+                    "cancelling": self.cancelling}
 
 
 def _unique_object(pairs):
@@ -46,6 +71,7 @@ class LocalServer(ThreadingHTTPServer):
         self.csrf = secrets.token_hex(32)
         self.workspace = Workspace(vault) if vault else None
         self.workspace_lock = Lock()
+        self.operation: Operation | None = None
         self._connections = BoundedSemaphore(MAX_CONNECTIONS)
         self.assets = {
             "/": ("text/html; charset=utf-8", (frontend / "index.html").read_bytes()),
@@ -172,6 +198,19 @@ class LocalHandler(BaseHTTPRequestHandler):
         if workspace is None:
             self._json({"error": "Start Contact Manager with an unlocked vault to work with contacts."}, 503)
             return
+        ids = self.headers.get_all("X-Contact-Operation", [])
+        side_channel = (self.command, self.path) in {("GET", "/api/operation"), ("POST", "/api/operation/cancel")}
+        if (ids or side_channel) and (len(ids) != 1 or not re.fullmatch(r"[a-f0-9]{32}", ids[0])
+                                     or not side_channel and (self.command != "POST" or self.path not in _TRACKED)):
+            self._json({"error": "Choose a valid local operation."}, 400)
+            return
+        if side_channel:
+            operation = self.server.operation
+            if operation is None or operation.id != ids[0]:
+                self._json({"stage": "", "cancellable": False, "cancelling": False})
+            else:
+                self._json(operation.status(cancel=self.command == "POST"))
+            return
         lock = self.server.workspace_lock
         # A response can reach the browser just before the preceding handler
         # exits. Let follow-up requests pass that short handoff.
@@ -179,6 +218,7 @@ class LocalHandler(BaseHTTPRequestHandler):
             self._json({"error": "The workspace is busy. Wait for the current operation to finish and try again."}, 409)
             return
         try:
+            self.server.operation = Operation(ids[0]) if ids else None
             self._dispatch(workspace)
         except WorkspaceError as error:
             self._json({"error": str(error)}, error.status)
@@ -189,7 +229,12 @@ class LocalHandler(BaseHTTPRequestHandler):
         except OSError:
             self._json({"error": "The local operation failed. Check disk space, permissions and the verified backup."}, 409)
         finally:
+            self.server.operation = None
             lock.release()
+
+    def _advance(self, stage, **options):
+        if self.server.operation is not None:
+            self.server.operation.advance(stage, **options)
 
     def _body(self, media_type: str, limit: int) -> bytes:
         if self.headers.get_all("Content-Type") != [media_type]:
@@ -247,8 +292,9 @@ class LocalHandler(BaseHTTPRequestHandler):
             raise WorkspaceError("Complete all import setup fields.")
         filename = setup.pop("filename")
         config = ImportSetup(**setup)
+        self._advance("Receiving vCard file…")
         data = self._body("application/octet-stream", vcf.MAX_FILE_BYTES)
-        self._json(workspace.import_bytes(filename, data, config), 201)
+        self._json(workspace.import_bytes(filename, data, config, progress=self._advance), 201)
 
     def _dispatch(self, workspace: Workspace):
         if self.command == "POST":
@@ -256,7 +302,10 @@ class LocalHandler(BaseHTTPRequestHandler):
                 self._import(workspace)
                 return
             if self.path == "/api/spreadsheet/download":
-                self._spreadsheet_download(workspace.spreadsheet_download(self._object(self._body("application/json", MAX_JSON_BYTES))))
+                self._advance("Generating and verifying spreadsheet…")
+                result = workspace.spreadsheet_download(self._object(self._body("application/json", MAX_JSON_BYTES)))
+                self._advance("Sending verified spreadsheet…", cancellable=False)
+                self._spreadsheet_download(result)
                 return
             if self.path in {"/api/spreadsheet/preview", "/api/spreadsheet/apply"}:
                 header = self.headers.get_all("X-Contact-Spreadsheet", [])
@@ -267,7 +316,8 @@ class LocalHandler(BaseHTTPRequestHandler):
                 self._json(workspace.spreadsheet_import(metadata, data, apply=self.path.endswith("/apply")))
                 return
             if self.path == "/api/session/export":
-                filename, exported = workspace.export(self._object(self._body("application/json", MAX_JSON_BYTES)))
+                filename, exported = workspace.export(self._object(self._body("application/json", MAX_JSON_BYTES)), progress=self._advance)
+                self._advance("Sending verified export…", cancellable=False)
                 media_type = "text/csv; charset=utf-8" if filename.lower().endswith(".csv") else "application/octet-stream"
                 self._reply(200, media_type, exported.payload, **{
                     "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
@@ -275,19 +325,24 @@ class LocalHandler(BaseHTTPRequestHandler):
                 })
                 return
             if self.path == "/api/session/export/report":
-                report = workspace.export_preview(self._object(self._body("application/json", MAX_JSON_BYTES)), report=True)
+                report = workspace.export_preview(self._object(self._body("application/json", MAX_JSON_BYTES)),
+                                                  report=True, progress=self._advance)
+                self._advance("Sending compatibility report…", cancellable=False)
                 self._reply(200, "application/json", json.dumps(report, ensure_ascii=True).encode(), **{
                     "Content-Disposition": "attachment; filename=contact-compatibility-report.json",
                 })
                 return
             handlers = {
-                "/api/session/open": lambda payload: workspace.open(payload.get("session")),
+                "/api/session/open": lambda payload: workspace.open(payload.get("session"), progress=self._advance),
                 "/api/session/close": lambda payload: workspace.close(payload.get("session")),
                 "/api/contact/validate": workspace.validate_draft, "/api/contact/save": workspace.save_draft,
+                "/api/contact/membership": workspace.contact_membership,
                 "/api/review/decide": workspace.decide, "/api/session/undo": workspace.undo,
+                "/api/review/automatic": lambda payload: workspace.apply_automatic(payload, progress=self._advance),
                 "/api/merge/preview": workspace.merge_preview, "/api/merge/apply": workspace.merge,
+                "/api/merge/decision": workspace.duplicate_decision,
                 "/api/session/restore": workspace.restore,
-                "/api/session/export/preview": workspace.export_preview,
+                "/api/session/export/preview": lambda payload: workspace.export_preview(payload, progress=self._advance),
                 "/api/settings": workspace.save_settings, "/api/settings/session": workspace.configure_session,
                 "/api/storage/delete": workspace.delete_storage,
             }
@@ -315,7 +370,8 @@ class LocalHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         try:
-            queries = parse_qsl(url.query, keep_blank_values=True, max_num_fields=6, errors="strict")
+            queries = parse_qsl(url.query, keep_blank_values=True,
+                                max_num_fields=8 if url.path == "/api/contacts" else 6, errors="strict")
         except ValueError:
             raise WorkspaceError("The contact query is invalid.") from None
         args = dict(queries)
@@ -331,7 +387,7 @@ class LocalHandler(BaseHTTPRequestHandler):
             return
         active = workspace.require_active(args.pop("session", None))
         if url.path == "/api/contacts":
-            self._json(active.browse(args))
+            self._json(workspace.browse(active, args))
         elif url.path == "/api/review":
             self._json(workspace.review_page(active, args))
         elif url.path == "/api/duplicates":

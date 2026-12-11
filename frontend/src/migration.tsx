@@ -2,6 +2,7 @@ import {useState} from "react";
 import {api, errorMessage, type Active, type CompatibilityPreview, type ExportApproval, type Provider, type ProviderCatalog,
   type SourceInspection} from "./api";
 import {ExportSelection} from "./session_tools";
+import {OperationFeedback, useOperation} from "./operation";
 
 export function Guide({provider, direction}: {provider: Provider; direction: "source" | "destination"}) {
   return <details className="provider-guide">
@@ -27,8 +28,9 @@ export function SourceDetails({result, catalog}: {result: SourceInspection; cata
 const approvals: ExportApproval = {acknowledgeWarnings: false, approveTransforms: false, approveExclusions: false};
 const levelNames = {block: "Blocked", warning: "Warning", transform: "Transformation", exclude: "Exclusion"} as const;
 
-export function ExportContacts({active, catalog, refresh, manageStorage}: {
+export function ExportContacts({active, catalog, refresh, manageStorage, setWorking}: {
   active: Active; catalog: ProviderCatalog; refresh: () => Promise<void>; manageStorage: () => void;
+  setWorking: (value: boolean) => void;
 }) {
   const firstDestination = active.setup?.destination ?? "generic";
   const firstFormat = catalog.providers[firstDestination].formats[0] ?? "";
@@ -41,6 +43,7 @@ export function ExportContacts({active, catalog, refresh, manageStorage}: {
   const [exclude, setExclude] = useState(false);
   const [approval, setApproval] = useState<ExportApproval>(approvals);
   const [busy, setBusy] = useState("");
+  const operation = useOperation();
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<{key: string; value: CompatibilityPreview} | null>(null);
   const [result, setResult] = useState<{count: number; hash: string | null} | null>(null);
@@ -58,20 +61,21 @@ export function ExportContacts({active, catalog, refresh, manageStorage}: {
     setFilename(previous => previous.replace(/\.(vcf|vcard|csv)$/i, "") + (next === "csv-outlook" ? ".csv" : ".vcf"));
   }
 
-  async function run(label: string, operation: () => Promise<void>) {
+  async function run(label: string, execute: (id: string) => Promise<void>) {
     setBusy(label);
+    setWorking(true);
     setError("");
-    try {await operation();}
+    try {await execute(operation.start());}
     catch (failure) {setError(errorMessage(failure));}
-    finally {setBusy("");}
+    finally {operation.finish(); setBusy(""); setWorking(false);}
   }
 
   async function reviewPlan() {
     setResult(null);
     setApproval(approvals);
     setPreview(null);
-    await run("Checking compatibility…", async () => {
-      setPreview({key: requestKey, value: await api.compatibility(active, options, selection)});
+    await run("Checking compatibility…", async id => {
+      setPreview({key: requestKey, value: await api.compatibility(active, options, selection, id)});
     });
   }
 
@@ -79,8 +83,8 @@ export function ExportContacts({active, catalog, refresh, manageStorage}: {
     if (!current?.token) return;
     const token = current.token;
     setResult(null);
-    await run("Validating destination export…", async () => {
-      setResult(await api.export(active, options, selection, filename, token, approval));
+    await run("Validating destination export…", async id => {
+      setResult(await api.export(active, options, selection, filename, token, approval, id));
     });
   }
 
@@ -117,8 +121,8 @@ export function ExportContacts({active, catalog, refresh, manageStorage}: {
     </details>}
     <div className="actions">
       <button className="primary" disabled={!canPreview || !!busy} onClick={reviewPlan}>Preview compatibility</button>
-      <button className="secondary" disabled={!current || !!busy} onClick={() => run("Preparing report…", () =>
-        api.compatibilityReport(active, options, selection))}>Download compatibility report</button>
+      <button className="secondary" disabled={!current || !!busy} onClick={() => run("Preparing report…", id =>
+        api.compatibilityReport(active, options, selection, id))}>Download compatibility report</button>
     </div>
     {current && <div className="compatibility-preview">
       <h3>Compatibility review</h3>
@@ -143,7 +147,7 @@ export function ExportContacts({active, catalog, refresh, manageStorage}: {
           onClick={download}>Verify and download</button>
       </>}
     </div>}
-    {busy && <p role="status">{busy}</p>}
+    {busy && <OperationFeedback operation={operation} fallback={busy}/>}
     {error && <div role="alert" className="notice error">{error} <button className="plain" onClick={async () => {
       await refresh(); setSelected(new Set()); setPreview(null);
     }}>Refresh session</button></div>}

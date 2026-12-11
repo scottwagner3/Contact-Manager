@@ -61,7 +61,9 @@ class SpreadsheetTransactions(unittest.TestCase):
         self.workspace = Workspace(self.vault)
 
     def open(self, source=FIRST + SECOND, intent="cleanup"):
-        active = self.workspace.import_bytes("synthetic.vcf", source, storage.ImportSetup("Synthetic", "generic", "generic", intent))
+        snapshot = self.vault.import_bytes("synthetic.vcf", source,
+                                           setup=storage.ImportSetup("Synthetic", "generic", "generic", intent))
+        active = self.workspace.open(snapshot.id)
         self.session = active["id"]
         self.data = source
         self.original = self.state().original

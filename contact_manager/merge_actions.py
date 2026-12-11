@@ -176,16 +176,39 @@ def find(analysis: merge_planning.Analysis, fingerprint) -> merge_planning.PairP
     return plan
 
 
+def decision_status(state, plan):
+    return state.decisions.get("pair:" + plan.decision_key, {}).get("status", "pending")
+
+
+def decide(state: working.State, payload: dict) -> working.Update:
+    key, status, revisions = (payload.get(name) for name in ("decisionKey", "status", "revisions"))
+    if not isinstance(key, str) or len(key) != 64 or status not in ("rejected", "skipped", "pending"):
+        raise StorageError("Choose a valid duplicate review decision.")
+    plan = next((item for item in analyze(state).pairs if item.decision_key == key), None)
+    if plan is None:
+        raise StorageError("This duplicate pair changed. Review the new candidates.")
+    _check_revisions(state, plan, revisions)
+    row = {"contacts": list(plan.match.contacts), "status": status, "rule": "R105", "reason": plan.match.reason}
+    return working.Update({}, {"pair:" + key: None if status == "pending" else row}, {},
+                          detail={"contacts": row["contacts"], "rules": plan.match.rules})
+
+
+def _check_revisions(state, plan, revisions):
+    if not isinstance(revisions, dict) or revisions.keys() != set(plan.match.contacts) or any(
+        type(rev) is not int or rev != state.revisions.get(key, 0) for key, rev in revisions.items()
+    ):
+        raise StorageError("A contact revision changed. Reopen the duplicate pair.")
+
+
 def commit(state: working.State, payload: dict) -> working.Update:
     if payload.get("confirmed") is not True:
         raise StorageError("Explicitly confirm the two-contact merge.")
     plan = find(analyze(state), payload.get("fingerprint"))
+    if decision_status(state, plan) == "rejected":
+        raise StorageError("Return the rejected pair to pending before approving a merge.")
     survivor = payload.get("survivor")
     revisions = payload.get("revisions")
-    if not isinstance(revisions, dict) or revisions.keys() != set(plan.match.contacts) or any(
-        type(rev) is not int or rev != state.revisions.get(key, 0) for key, rev in revisions.items()
-    ):
-        raise StorageError("A contact revision changed. Reopen the merge preview.")
+    _check_revisions(state, plan, revisions)
     selections = payload.get("selections")
     source, card, _, _, _, ready, blocked = _resolve(state, plan, survivor, selections)
     if not ready:

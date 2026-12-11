@@ -7,7 +7,8 @@ from . import working
 from .merge_actions import _property_view
 from .storage import StorageError, Vault, _database
 
-KINDS = {"manual", "review", "merge", "spreadsheet", "settings", "undo", "restore_contact", "restore_session"}
+KINDS = {"manual", "review", "automatic", "merge", "spreadsheet", "settings", "undo",
+         "restore_contact", "restore_session", "create", "delete", "duplicate", "duplicate_decision"}
 _PAGE = 20
 
 
@@ -69,7 +70,8 @@ def page(vault: Vault, session: str, filters: dict[str, str]) -> dict:
             ):
                 entry = json.loads(data)
                 if contact and contact not in entry["cards"] and not any(
-                    row and row.get("contact") == contact for pair in entry["decisions"].values() for row in pair
+                    row and (row.get("contact") == contact or contact in row.get("contacts", ()))
+                    for pair in entry["decisions"].values() for row in pair
                 ):
                     continue
                 if query and query not in label and not _matches(entry, originals, query):

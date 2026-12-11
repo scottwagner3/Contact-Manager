@@ -31,6 +31,8 @@ signal.signal(signal.SIGTERM, stop)
 with TemporaryDirectory(prefix="contact-manager-browser-") as directory:
     vault = Vault.initialize(Path(directory) / "vault", confirm_key=lambda _: None)
     with LocalServer(0, FRONTEND, vault) as app:
+        # Keep explicit approvals and skip/reject cases available in this workflow.
+        app.workspace.save_settings({"revision": 0, "changes": {"standard": {"modes": {"R027": "P", "R123": "P"}}}})
         print(app.launch_url, flush=True)
         try:
             app.serve_forever()
@@ -95,9 +97,11 @@ test("review, reconcile, configure, recover and migrate synthetic contacts in Ch
     await page.getByLabel("Status", {exact: true}).selectOption("pending");
     const note = page.getByRole("article").filter({hasText: "R123"});
     await note.getByRole("button", {name: "Skip", exact: true}).click();
+    await page.getByText("Review decision saved.", {exact: true}).waitFor();
     await page.getByLabel("Status", {exact: true}).selectOption("skipped");
     await note.getByText("skipped", {exact: true}).waitFor();
     await note.getByRole("button", {name: "Reject", exact: true}).click();
+    await note.getByText("skipped", {exact: true}).waitFor({state: "hidden"});
     await page.getByLabel("Status", {exact: true}).selectOption("rejected");
     await note.getByText("rejected", {exact: true}).waitFor();
     await page.getByRole("button", {name: "Dashboard"}).click();

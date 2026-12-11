@@ -1,5 +1,6 @@
-import {useEffect, useState} from "react";
+import {useEffect, useRef, useState} from "react";
 import {api, errorMessage, type Active, type Decision, type ReviewPage, type ReviewRow} from "./api";
+import {OperationFeedback, useOperation} from "./operation";
 
 export function ReviewStats({active, open}: {active: Active; open: (category?: string) => void}) {
   const counts = active.review;
@@ -9,7 +10,7 @@ export function ReviewStats({active, open}: {active: Active; open: (category?: s
       <button className="primary" onClick={() => open()}>Review findings</button>
     </div>
     <dl className="review-numbers">
-      {(["pending", "accepted", "rejected", "skipped"] as const).map(status =>
+      {(["pending", "automatic", "accepted", "rejected", "skipped"] as const).map(status =>
         <div key={status}><dt>{status}</dt><dd>{counts[status]}</dd></div>)}
     </dl>
     <div className="review-categories">
@@ -22,10 +23,11 @@ export function ReviewStats({active, open}: {active: Active; open: (category?: s
 const modeLabels = {"A": "Automatic candidate", "P": "Approval required", "M": "Manual review"};
 const actionLabels: Record<Decision, string> = {accepted: "Approve", rejected: "Reject", skipped: "Skip"};
 
-export function Review({active, initialCategory, initialContact, saved, edit, refresh, undo}: {
+export function Review({active, initialCategory, initialContact, saved, edit, refresh, undo, hasDrafts, setWorking, focusFirst}: {
   active: Active; initialCategory: string; initialContact: string;
   saved: (active: Active, message: string) => void; edit: (item: ReviewRow) => void;
   refresh: () => Promise<void>; undo: () => void;
+  hasDrafts: boolean; setWorking: (value: boolean) => void; focusFirst: boolean;
 }) {
   const [data, setData] = useState<ReviewPage | null>(null);
   const [loading, setLoading] = useState(true);
@@ -39,6 +41,10 @@ export function Review({active, initialCategory, initialContact, saved, edit, re
   const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [retain, setRetain] = useState<Set<string>>(new Set());
+  const [next, setNext] = useState<string | null>(focusFirst ? "first" : null);
+  const nextElement = useRef<HTMLElement>(null);
+  const [runningAutomatic, setRunningAutomatic] = useState(false);
+  const operation = useOperation();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -52,6 +58,13 @@ export function Review({active, initialCategory, initialContact, saved, edit, re
     return () => controller.abort();
   }, [active.id, active.epoch, category, rule, contact, status, page, attempt]);
 
+  useEffect(() => {
+    if (!loading && next && nextElement.current) {
+      nextElement.current.focus();
+      setNext(null);
+    }
+  }, [data, loading, next]);
+
   const chosen = data?.rows.filter(row => selected.has(row.id)) ?? [];
   const canApprove = chosen.length > 0 && chosen.every(row => row.eligible && !row.choices.length) &&
     new Set(chosen.map(row => row.contact)).size === chosen.length;
@@ -63,12 +76,34 @@ export function Review({active, initialCategory, initialContact, saved, edit, re
     setBusy(true);
     setError("");
     try {
-      const updated = await api.decide(active, rows, decision, choice);
-      setPage(1);
+      const updated = await api.decide(active, rows, decision, choice, {category, rule, contact});
+      setStatus("pending");
+      setPage(updated.nextFinding?.page ?? 1);
+      setNext(updated.nextFinding?.id ?? null);
       setRetain(new Set());
       saved(updated, decision === "accepted" ? "Changes saved and findings rechecked." : "Review decision saved.");
     } catch (failure) { setError(errorMessage(failure)); }
     finally {setBusy(false);}
+  }
+
+  async function applyAutomatic() {
+    setBusy(true);
+    setRunningAutomatic(true);
+    setWorking(true);
+    setError("");
+    try {
+      const updated = await api.automatic(active, operation.start());
+      const changes = updated.review.automatic - active.review.automatic;
+      saved(updated, changes ? `${changes} safe corrections saved. You can undo the batch in one action.` :
+        "No eligible safe corrections were found.");
+      setPage(1);
+    } catch (failure) {setError(errorMessage(failure));}
+    finally {
+      operation.finish();
+      setBusy(false);
+      setRunningAutomatic(false);
+      setWorking(false);
+    }
   }
 
   function toggle(set: Set<string>, key: string) {
@@ -81,8 +116,13 @@ export function Review({active, initialCategory, initialContact, saved, edit, re
   return <section className="panel review-panel" aria-label="Cleanup review queue">
     <div className="review-summary-heading">
       <p role="status">{loading ? "Checking current findings…" : `${unresolved} unresolved findings`}</p>
-      <button className="secondary" disabled={!active.undoAvailable || busy || loading} onClick={undo}>Undo last action</button>
+      <div className="actions">
+        <button className="secondary" disabled={hasDrafts || busy || loading || !active.review.pending} onClick={applyAutomatic}>Run safe corrections</button>
+        <button className="secondary" disabled={!active.undoAvailable || busy || loading} onClick={undo}>Undo last action</button>
+      </div>
     </div>
+    {runningAutomatic && <OperationFeedback operation={operation} fallback="Checking safe corrections…"/>}
+    {hasDrafts && <p className="muted small">Save or discard contact drafts before running safe corrections.</p>}
     <div className="review-filters">
       <label className="field">Contact<select aria-label="Contact" value={contact} onChange={e => {setContact(e.target.value); setPage(1);}}>
         <option value="">All contacts</option>{[...contacts].map(([id,name]) => <option key={id} value={id}>{name}</option>)}
@@ -108,10 +148,11 @@ export function Review({active, initialCategory, initialContact, saved, edit, re
       <button className="secondary" disabled={busy || loading} onClick={() => apply(chosen, "skipped")}>Skip selected</button>
       {!canApprove && <p className="muted small">Bulk approval requires one eligible finding per contact without a separate choice.</p>}
     </div>}
-    {data?.rows.map(row => <article className="review-item" key={row.id}>
+    {data?.rows.map((row, i) => <article className="review-item" key={row.id} tabIndex={-1}
+      aria-label={`${row.contactName}, ${row.rule}`} ref={next === row.id || next === "first" && i === 0 ? nextElement : null}>
       <div className="review-item-head">
         <div><h2>{row.contactName}</h2><p className="muted small">{row.rule} · {row.category}</p></div>
-        <span className="badge">{row.status === "pending" ? modeLabels[row.mode] : row.status}</span>
+        <span className="badge">{row.automatic ? "Applied automatically" : row.status === "pending" ? modeLabels[row.mode] : row.status}</span>
         {row.status !== "accepted" && <label className="review-select">
           <input type="checkbox" aria-label={`Select ${row.rule} for ${row.contactName}`} disabled={busy || loading}
             checked={selected.has(row.id)} onChange={() => setSelected(toggle(selected, row.id))}/>

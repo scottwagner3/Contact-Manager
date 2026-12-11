@@ -35,8 +35,12 @@ class PreferenceTests(unittest.TestCase):
         self.vault = storage.Vault.initialize(directory / "vault", confirm_key=lambda _: None)
         self.app = Workspace(self.vault)
 
-    def load(self, data=LOCAL + FORMATTED, name="Synthetic session", intent="cleanup"):
-        return self.app.import_bytes("synthetic.vcf", data, storage.ImportSetup(name, "generic", "generic", intent))
+    def load(self, data=LOCAL + FORMATTED, name="Synthetic session", intent="cleanup", *, existing=False):
+        setup = storage.ImportSetup(name, "generic", "generic", intent)
+        if existing:
+            snapshot = self.vault.import_bytes("synthetic.vcf", data, setup=setup)
+            return self.app.open(snapshot.id)
+        return self.app.import_bytes("synthetic.vcf", data, setup)
 
     def settings(self, changes, apply=None, revision=None):
         if revision is None:
@@ -53,7 +57,7 @@ class PreferenceTests(unittest.TestCase):
         return [item.row for item in review.candidates(self.state(active)).values() if item.row["rule"] == rule]
 
     def test_encrypted_standard_snapshots_resume_and_session_isolation(self):
-        before = self.load(name="Existing synthetic session")
+        before = self.load(name="Existing synthetic session", existing=True)
         standard = {"phone_region": "GB", "phone_format": "e164", "modes": {"R027": "I"}}
         result = self.settings({"standard": standard, "display": {"theme": "dark", "textSize": "large", "contrast": "high",
                                  "columns": ["organization"], "sort": "organization:desc", "sidebar": "compact", "dateFormat": "ymd"},
@@ -120,7 +124,7 @@ class PreferenceTests(unittest.TestCase):
         self.assertEqual(self.app.open(current["id"])["preferences"]["effective"], preferences.Profile().public())
 
     def test_declines_preserved_settings_invalidate_stale_apps_and_undo_stays_sequential(self):
-        active = self.load()
+        active = self.load(existing=True)
         state = self.state(active)
         first = self.findings(active, "R027")[0]
         initial = self.app.decide({**binding(active), "ids": [first["id"]], "status": "skipped",
