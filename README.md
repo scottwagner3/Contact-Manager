@@ -85,6 +85,16 @@ Use the blank template to add contacts to a working session or start a new one. 
 
 **Raw original CSV** reports original vCard properties and their uncleaned values. It retains literal formula-like values, so import every column as text or view the file in a text editor. XLSX and CSV exports are plaintext. Use **Download original** for exact vCard bytes.
 
+### Settings, saved sessions, and storage
+
+Open **Settings** to edit the one Standard cleanup profile. New sessions start with a copy of those settings. To apply a Standard change to the current session, select the option to rescan it. Use **Current session overrides** for changes that should stay with one session. The app reanalyzes findings and duplicate candidates as applicable after a settings change. Contact edits still require approval. A workbook from before a session settings change must be downloaded again before reconciliation.
+
+Choose an evidenced default phone region, optional fallback regions, and supported formatting for phones, names and US or Canadian addresses. The app can suggest a region from the device’s browser locale. Confirm it before using it. The review modes always respect the rule’s minimum approval level. Settings can be downloaded as a JSON file and imported into another unlocked vault. The file contains application preferences only.
+
+Appearance, contrast, text size, the sidebar, session date format and contact table preferences are saved in the encrypted catalog. A session’s approved changes, decisions and undo history are also saved as they happen. **Close session** asks before discarding unsaved contact drafts. **Resume last session** reopens the last working session from its verified backup, even after a restart. Unsaved drafts, filters and screen position stay in the browser tab. One graphical workspace can open a vault at a time.
+
+Use **Storage and recovery** to download exact originals or delete a closed working session. Working session deletion discards edits, decisions, settings and history while leaving the encrypted original available. A separate confirmation removes a detached original that no saved session needs. The retention period flags detached backups for manual review according to their original import date. It defaults to retaining all backups. An original from an interrupted import may also appear as detached. Download it to start a new verified import. If the catalog itself is unavailable, use the command-line recovery procedure above.
+
 ## Run the tests
 
 Build the frontend first. From the repository root, create a Python virtual environment and activate it (`source .venv/bin/activate` on macOS/Linux or `.venv\Scripts\Activate.ps1` in Windows PowerShell).

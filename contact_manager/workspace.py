@@ -9,10 +9,9 @@ from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 from hashlib import sha256
 
-from . import email_rules, history, merge_actions, name_rules, phone_rules, remaining_rules, review, spreadsheet, working
-from .cleanup import Engine
+from . import history, merge_actions, name_rules, preferences, review, spreadsheet, working
 from .contact_fields import split_value, unescape
-from .storage import ImportSetup, Snapshot, Vault, validate_filename
+from .storage import ImportSetup, Snapshot, Vault, _database, validate_filename
 from .vcf import Card, Property
 
 EDITABLE = working.EDITABLE
@@ -139,7 +138,8 @@ class ActiveSession:
                 "issues": [asdict(issue) for issue in snapshot.issues], "backup_name": snapshot.backup_name,
                 "setup": asdict(self.setup) if self.setup else None,
                 "epoch": self.state.epoch, "modified": self.state.modified, "undoAvailable": self.state.undo_available,
-                "migrationOnly": self.state.migration_only, "mergedCount": len(self.state.merged)}
+                "migrationOnly": self.state.migration_only, "mergedCount": len(self.state.merged),
+                "preferences": self.state.configuration.public()}
 
     def get_card(self, identifier) -> Card:
         card = self.cards.get(identifier) if isinstance(identifier, str) else None
@@ -204,7 +204,56 @@ class Workspace:
             state = working.read(self.vault, self.active.snapshot.id)
             if state.epoch != self.active.state.epoch:
                 self._activate(state, self.active.setup)
-        return {"active": self.public(), "sessions": [asdict(saved) for saved in self.vault.sessions()]}
+        return {"active": self.public(), "sessions": [asdict(saved) for saved in self.vault.sessions()],
+                "recentSession": preferences.recent(self.vault), "settings": preferences.read(self.vault).public()}
+
+    def settings(self):
+        return {"settings": preferences.read(self.vault).public(), "rules": preferences.rule_specs(),
+                "regions": sorted(preferences.SUPPORTED_REGIONS)}
+
+    def save_settings(self, payload):
+        request = payload.get("apply")
+        changes = payload.get("changes")
+        if request is not None and (not isinstance(request, dict) or not isinstance(changes, dict) or "standard" not in changes):
+            raise WorkspaceError("Select the exact Standard profile to apply to the current session.")
+        active = self.require_active(request.get("session")) if request is not None else None
+        with _database(self.vault.catalog, self.vault.key, "rw") as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            app = preferences.save_application(conn, payload.get("revision"), changes)
+            if active:
+                state = working.configure(conn, self.vault, active.snapshot.id, request.get("basis"),
+                                          self._epoch(request), standard=app.standard, transaction_started=True)
+        if active:
+            self._activate(state, active.setup)
+        return {"settings": app.public(), "active": self.public()}
+
+    def configure_session(self, payload):
+        active = self.require_active(payload.get("session"))
+        adopt = payload.get("adoptStandard", False)
+        overrides = payload.get("overrides")
+        if type(adopt) is not bool or (overrides is not None and not isinstance(overrides, dict)):
+            raise WorkspaceError("Choose valid session override settings.")
+        with _database(self.vault.catalog, self.vault.key, "rw") as conn, conn:
+            state = working.configure(conn, self.vault, active.snapshot.id, payload.get("basis"), self._epoch(payload),
+                                      adopt=adopt, standard_revision=payload.get("revision"), overrides=overrides)
+        return self._activate(state, active.setup)
+
+    def storage(self):
+        app = preferences.read(self.vault)
+        return {"sessions": [asdict(saved) for saved in self.vault.sessions()],
+                "backups": self.vault.detached_backups(app.retention_days), "retentionDays": app.retention_days}
+
+    def delete_storage(self, payload):
+        identifier, action = payload.get("id"), payload.get("action")
+        if not isinstance(identifier, str) or payload.get("confirm") != identifier or action not in ("session", "backup"):
+            raise WorkspaceError("Explicitly confirm the selected session or backup deletion.")
+        if action == "session":
+            if self.active and self.active.snapshot.id == identifier:
+                raise WorkspaceError("Close the session before deleting its working contacts and history.", 409)
+            self.vault.delete_session(identifier)
+        else:
+            self.vault.delete_detached_backup(identifier)
+        return self.storage()
 
     def require_active(self, identifier) -> ActiveSession:
         if not self.active or identifier != self.active.snapshot.id:
@@ -220,12 +269,12 @@ class Workspace:
         saved = next((item for item in self.vault.sessions() if item.id == identifier), None)
         if saved is None:
             raise WorkspaceError("That saved session could not be found.", 404)
-        return self._activate(working.read(self.vault, saved.id), saved.setup)
+        return self._activate(working.reopen(self.vault, saved.id), saved.setup)
 
     def import_bytes(self, filename: str, data: bytes, setup: ImportSetup):
         self._require_closed()
         snapshot = self.vault.import_bytes(filename, data, setup=setup)
-        state = working.State(snapshot, snapshot, {}, {}, {}, 0, False, False, setup.intent == "migration")
+        state = working.read(self.vault, snapshot.id)
         return self._activate(state, setup)
 
     def close(self, identifier):
@@ -400,7 +449,7 @@ class Workspace:
         edited, targets = _validated_preview(card, payload.get("edits"))
         warnings = []
         if not active.state.migration_only:
-            for finding in _checks().scan(edited):
+            for finding in _checks(active.state.configuration.effective()).scan(edited):
                 for field in finding.evidence.fields:
                     if field.index in targets:
                         warnings.append({"edit": targets[field.index], "rule": finding.rule_id,
@@ -431,11 +480,14 @@ class Workspace:
         return self._activate(state, active.setup)
 
 
-@lru_cache(maxsize=1)
-def _checks():
+@lru_cache(maxsize=16)
+def _checks(profile):
+    from .cleanup import Engine
+    from .rule_set import rules
+
     ids = {"R015", "R023", "R038", "R112", "R113"}
-    return Engine(rule for rule in (*phone_rules.build_rules(), *email_rules.build_rules(), *remaining_rules.build_rules())
-                  if rule.id in ids)
+    # The editor's validation warnings remain visible even if optional review rules are hidden.
+    return Engine(rule for rule in rules(**profile.engine_options()) if rule.id in ids)
 
 
 def _edit_value(name: str, values) -> str:

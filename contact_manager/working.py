@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
-from . import vcf
+from . import preferences, vcf
 from .storage import Record, Snapshot, StorageError, Vault, _database
 
 EDITABLE = frozenset({"FN", "N", "NICKNAME", "ORG", "TITLE", "ROLE", "TEL", "EMAIL",
@@ -184,6 +184,7 @@ class State:
     merged: dict[str, str] = field(default_factory=dict)
     added: dict[str, vcf.Card] = field(default_factory=dict)
     removed: set[str] = field(default_factory=set)
+    configuration: preferences.Session = field(default_factory=preferences.Session)
 
     def baselines(self) -> dict[str, vcf.Card]:
         return {**{record.id: record.card for record in self.original.records}, **self.added}
@@ -224,7 +225,8 @@ def _state(conn, original: Snapshot) -> State:
         decisions = {key: json.loads(evidence) for key, evidence in conn.execute(
             "SELECT fingerprint, evidence FROM review_decisions WHERE session_id = ?", (original.id,))}
         epoch, undo_available = conn.execute(
-            "SELECT coalesce(max(id), 0), max(kind != 'undo' AND undone = 0) FROM change_history WHERE session_id = ?",
+            "SELECT coalesce(max(id), 0), max(kind NOT IN ('undo', 'settings') AND undone = 0) "
+            "FROM change_history WHERE session_id = ?",
             (original.id,)).fetchone()
     added, removed = _membership(conn, original)
     originals = {**{record.id: record.card for record in original.records}, **added}
@@ -241,7 +243,8 @@ def _state(conn, original: Snapshot) -> State:
     return State(original, replace(original, records=records), {key: rev for key, (rev, _) in cards.items()},
                  patches, decisions, epoch, bool(merged or removed.difference(added) or added.keys() - removed)
                  or any(patch is not None for patch in patches.values()),
-                 bool(undo_available), intent == ("migration",), merged, added, removed)
+                 bool(undo_available), intent == ("migration",), merged, added, removed,
+                 preferences.session(conn, original.id))
 
 
 def read(vault: Vault, session: str) -> State:
@@ -249,6 +252,15 @@ def read(vault: Vault, session: str) -> State:
         conn.execute("BEGIN")
         original, _ = vault._verified_session(conn, session)
         return _state(conn, original)
+
+
+def reopen(vault: Vault, session: str) -> State:
+    with _database(vault.catalog, vault.key, "rw") as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        original, _ = vault._verified_session(conn, session)
+        state = _state(conn, original)
+        preferences.remember(conn, session)
+        return state
 
 
 def _store_card(conn, session, contact, revision, patch):
@@ -297,8 +309,9 @@ def _history(conn, session, kind, changes):
                  (session, timestamp, kind, _json(changes)))
 
 
-def _begin(conn, vault, session, basis, epoch):
-    conn.execute("BEGIN IMMEDIATE")
+def _begin(conn, vault, session, basis, epoch, *, transaction_started=False):
+    if not transaction_started:
+        conn.execute("BEGIN IMMEDIATE")
     # Verify the independently encrypted original within the write transaction.
     original, _ = vault._verified_session(conn, session)
     state = _state(conn, original)
@@ -311,6 +324,25 @@ def _begin(conn, vault, session, basis, epoch):
     for statement in _SCHEMA:
         conn.execute(statement)
     return state
+
+
+def configure(conn, vault, session, basis, epoch, *, standard=None, overrides=None, adopt=False,
+              standard_revision=None, transaction_started=False):
+    """Change analysis inputs in the same revision stream used by approvals."""
+    state = _begin(conn, vault, session, basis, epoch, transaction_started=transaction_started)
+    if adopt:
+        application = preferences.application(conn)
+        if type(standard_revision) is not int or standard_revision != application.revision:
+            raise StorageError("The Standard profile changed. Refresh settings and review it again.")
+        standard = application.standard
+    next_ = preferences.Session(standard if standard is not None else state.configuration.standard,
+                                preferences.parse_overrides(overrides) if overrides is not None else state.configuration.overrides)
+    next_.effective()
+    if next_.public() != state.configuration.public():
+        preferences.save_session(conn, session, next_)
+        _history(conn, session, "settings", {"cards": {}, "decisions": {},
+                 "detail": {"before": state.configuration.public(), "after": next_.public()}})
+    return _state(conn, state.original)
 
 
 def transact(vault: Vault, session: str, basis: str, epoch: int | None, kind: str,
@@ -398,7 +430,7 @@ def undo(vault: Vault, session: str, basis: str, epoch: int) -> State:
     with _database(vault.catalog, vault.key, "rw") as conn, conn:
         state = _begin(conn, vault, session, basis, epoch)
         entry = conn.execute("""SELECT id, changes FROM change_history
-            WHERE session_id = ? AND kind != 'undo' AND undone = 0 ORDER BY id DESC LIMIT 1""", (session,)).fetchone()
+            WHERE session_id = ? AND kind NOT IN ('undo', 'settings') AND undone = 0 ORDER BY id DESC LIMIT 1""", (session,)).fetchone()
         if entry is None:
             raise StorageError("There is no change to undo.")
         id_, data = entry

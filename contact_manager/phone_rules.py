@@ -215,8 +215,21 @@ def _vanity(raw: str, regions: set[str], region: str | None,
     return True, candidate if valid else None
 
 
-def _context(card: Card, preferred_region: str | None) -> tuple[PhoneEntry, ...]:
+def _fallback_number(dial, alternate_regions):
+    matches = {}
+    for region in alternate_regions:
+        metadata = phone.PhoneMetadata.metadata_for_region(region)
+        prefix = re.compile(metadata.international_prefix) if metadata and metadata.international_prefix else None
+        if _has_dialing_prefix(dial, prefix):
+            return None
+        if number := _national(dial, region):
+            matches[phone.format_number(number, phone.PhoneNumberFormat.E164)] = number
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
+def _context(card: Card, preferred_region: str | None, alternate_regions=()) -> tuple[PhoneEntry, ...]:
     regions = {_FOREIGN_ALIASES.get(code, code) for code in phone_country_evidence(card)}
+    has_card_region = bool(regions)
     rows = []
     if preferred_region:
         regions.add(preferred_region)
@@ -236,6 +249,8 @@ def _context(card: Card, preferred_region: str | None) -> tuple[PhoneEntry, ...]
                 inferred = candidate
             elif not candidate:
                 recommended = _national(dial, region)
+                if recommended is None and not has_card_region:
+                    recommended = _fallback_number(dial, alternate_regions)
         combined = _segments(entry.text) if not dial else ()
         vanity_like, vanity = (_vanity(entry.text, regions, region, international_prefix)
                                if not dial and not combined else (False, None))
@@ -334,9 +349,9 @@ def _invalid(rows):
             yield finding("The phone field contains unsupported or non-telephone text.", fields=(row.entry.field,))
 
 
-def build_rules(style=Format.INTERNATIONAL, region: str | None = None) -> tuple[Rule | SharedRule, ...]:
+def build_rules(style=Format.INTERNATIONAL, region: str | None = None, alternate_regions=()) -> tuple[Rule | SharedRule, ...]:
     def prepare(card):
-        return _context(card, region)
+        return _context(card, region, alternate_regions)
 
     def rule(id, mode, evaluate):
         return Rule(id, mode, evaluate, prepare=prepare)

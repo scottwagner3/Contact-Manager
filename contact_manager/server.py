@@ -35,6 +35,13 @@ class LocalServer(ThreadingHTTPServer):
             "/assets/main.css": ("text/css; charset=utf-8", (frontend / "dist/main.css").read_bytes()),
         }
         super().__init__((LOOPBACK, port), LocalHandler)
+        self.vault_lock = None
+        try:
+            if vault is not None:
+                self.vault_lock = vault.acquire_workspace()
+        except (OSError, StorageError):
+            super().server_close()
+            raise
         self.host = f"{LOOPBACK}:{self.server_port}"
         self.origin = f"http://{self.host}"
 
@@ -50,6 +57,14 @@ class LocalServer(ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         # Unexpected HTTP failures must never log request data or headers.
         return
+
+    def server_close(self):
+        try:
+            super().server_close()
+        finally:
+            if getattr(self, "vault_lock", None) is not None:
+                self.vault_lock.close()
+                self.vault_lock = None
 
 
 class LocalHandler(BaseHTTPRequestHandler):
@@ -215,6 +230,8 @@ class LocalHandler(BaseHTTPRequestHandler):
                 "/api/review/decide": workspace.decide, "/api/session/undo": workspace.undo,
                 "/api/merge/preview": workspace.merge_preview, "/api/merge/apply": workspace.merge,
                 "/api/session/restore": workspace.restore,
+                "/api/settings": workspace.save_settings, "/api/settings/session": workspace.configure_session,
+                "/api/storage/delete": workspace.delete_storage,
             }
             if handler := handlers.get(self.path):
                 self._json(handler(self._object(self._body("application/json", MAX_JSON_BYTES))))
@@ -229,8 +246,14 @@ class LocalHandler(BaseHTTPRequestHandler):
         if url.path == "/api/workspace" and not url.query:
             self._json(workspace.home())
             return
+        if url.path == "/api/settings" and not url.query:
+            self._json(workspace.settings())
+            return
+        if url.path == "/api/storage" and not url.query:
+            self._json(workspace.storage())
+            return
         if url.path not in {"/api/contacts", "/api/contact", "/api/session/backup", "/api/review",
-                            "/api/duplicates", "/api/history", "/api/history/event"}:
+                            "/api/duplicates", "/api/history", "/api/history/event", "/api/storage/backup"}:
             self.send_error(404)
             return
         try:
@@ -240,6 +263,14 @@ class LocalHandler(BaseHTTPRequestHandler):
         args = dict(queries)
         if len(args) != len(queries):
             raise WorkspaceError("The contact query contains a repeated parameter.")
+        if url.path == "/api/storage/backup":
+            if set(args) != {"id"}:
+                raise WorkspaceError("Choose the exact original backup to download.")
+            archived, payload = workspace.vault.original(args["id"])
+            self._reply(200, "application/octet-stream", payload, **{
+                "Content-Disposition": "attachment; filename*=UTF-8''" + quote(archived.backup_name, safe=""),
+            })
+            return
         active = workspace.require_active(args.pop("session", None))
         if url.path == "/api/contacts":
             self._json(active.browse(args))

@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Self
@@ -142,6 +142,7 @@ class SavedSession:
     imported_at: str
     contacts: int
     setup: ImportSetup | None
+    backup_available: bool = True
 
 
 def validate_filename(filename: str) -> None:
@@ -238,6 +239,25 @@ class Vault:
     def _archive_path(self, session_id: str) -> Path:
         return self.originals / f"{_session_id(session_id)}.sqlite3"
 
+    def acquire_workspace(self):
+        """Hold a process lock for the local server. OS closure releases it after interruption."""
+        self._private()
+        descriptor = os.open(self.directory / ".workspace.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        locked = os.fdopen(descriptor, "r+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(locked.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(locked.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            locked.close()
+            raise StorageError("Another Contact Manager workspace has this vault open, or its lock is unavailable.") from None
+        return locked
+
     def _read_archive(self, path: Path) -> tuple[str, str, str, str, bytes]:
         with _database(path, self.key, "ro") as connection:
             rows = connection.execute(
@@ -283,6 +303,8 @@ class Vault:
 
     def import_bytes(self, filename: str, data: bytes, *, setup: ImportSetup | None = None) -> Snapshot:
         """Verify and archive exact input bytes before writing the working index."""
+        from . import preferences
+
         validate_filename(filename)
         if len(data) > vcf.MAX_FILE_BYTES:
             raise StorageError("The VCF exceeds the import size limit.")
@@ -290,12 +312,15 @@ class Vault:
         session_id = str(uuid.uuid4())
         timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         digest = _digest(data)
-        self._backup(session_id, filename, timestamp, digest, data)
         inspection = vcf.inspect(data)
         records = self._index(session_id, inspection)
         with _database(self.catalog, self.key, "rw") as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
+            # Serializing publication with catalog writers prevents backup deletion
+            # from racing the interval between archive publication and indexing.
+            self._backup(session_id, filename, timestamp, digest, data)
             connection.execute("INSERT INTO imports VALUES (?, ?, ?, ?)", (session_id, filename, timestamp, digest))
+            preferences.save_session(connection, session_id, preferences.Session(preferences.application(connection).standard))
             connection.executemany(
                 "INSERT INTO records VALUES (?, ?, ?, ?, ?)",
                 [(session_id, n, record.id, record.card.start, record.card.end) for n, record in enumerate(records)],
@@ -307,6 +332,7 @@ class Vault:
                 )""")
                 connection.execute("INSERT INTO import_setup VALUES (?, ?, ?, ?, ?)",
                                    (session_id, setup.name, setup.source, setup.destination, setup.intent))
+                preferences.remember(connection, session_id)
         return Snapshot(session_id, filename, timestamp, digest, records, inspection.issues)
 
     def sessions(self) -> tuple[SavedSession, ...]:
@@ -324,7 +350,8 @@ class Vault:
                     "SELECT session_id, count(*) FROM spreadsheet_membership WHERE present = 0 GROUP BY session_id"
                 ):
                     retired[session] = retired.get(session, 0) + count
-            return tuple(SavedSession(identifier, filename, timestamp, count - retired.get(identifier, 0), setups.get(identifier))
+            return tuple(SavedSession(identifier, filename, timestamp, count - retired.get(identifier, 0),
+                                      setups.get(identifier), self._archive_path(identifier).is_file())
                          for identifier, filename, timestamp, count in connection.execute(
                              """SELECT id, filename, imported_at,
                              (SELECT count(*) FROM records WHERE session_id = imports.id)
@@ -345,6 +372,53 @@ class Vault:
         if normalized != stored_id:
             raise StorageError("The encrypted backup does not match the requested session.")
         return Snapshot(normalized, filename, timestamp, digest, (), ()), data
+
+    def detached_backups(self, retention_days: int) -> list[dict]:
+        with _database(self.catalog, self.key, "ro") as conn:
+            attached = {row[0] for row in conn.execute("SELECT id FROM imports")}
+        cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
+        result = []
+        for identifier in self.backup_ids():
+            if identifier in attached:
+                continue
+            try:
+                with _database(self._archive_path(identifier), self.key, "ro") as conn:
+                    rows = conn.execute("SELECT id, filename, imported_at FROM original").fetchmany(2)
+                if len(rows) != 1 or rows[0][0] != identifier:
+                    raise StorageError("Archive identity mismatch.")
+                _, filename, timestamp = rows[0]
+                due = bool(retention_days and datetime.fromisoformat(timestamp) <= cutoff)
+                result.append({"id": identifier, "filename": filename, "imported_at": timestamp,
+                               "due": due, "available": True})
+            except (StorageError, OSError, TypeError, ValueError):
+                result.append({"id": identifier, "filename": None, "imported_at": None,
+                               "due": False, "available": False})
+        return result
+
+    def delete_session(self, identifier: str) -> None:
+        from .preferences import installed
+
+        identifier = _session_id(identifier)
+        with _database(self.catalog, self.key, "rw") as conn, conn:
+            conn.execute("PRAGMA secure_delete = ON")
+            conn.execute("BEGIN IMMEDIATE")
+            # Never discard the working session when its recovery copy is missing or invalid.
+            self._verified_session(conn, identifier)
+            for table in ("review_decisions", "change_history", "session_merges", "working_cards",
+                          "spreadsheet_membership", "session_preferences", "import_setup", "records"):
+                if installed(conn, table):
+                    conn.execute(f"DELETE FROM {table} WHERE session_id = ?", (identifier,))
+            conn.execute("DELETE FROM imports WHERE id = ?", (identifier,))
+
+    def delete_detached_backup(self, identifier: str) -> None:
+        identifier = _session_id(identifier)
+        with _database(self.catalog, self.key, "rw") as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM imports WHERE id = ?", (identifier,)).fetchone():
+                raise StorageError("That original is required by a saved session. Close and delete the session first.")
+            self.original(identifier)
+            self._archive_path(identifier).unlink()
+            _sync_directory(self.originals)
 
     def _verified_session(self, connection, session_id: str) -> tuple[Snapshot, bytes]:
         archived, data = self.original(session_id)

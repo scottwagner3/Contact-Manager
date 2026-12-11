@@ -6,10 +6,9 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from . import address_rules, keys, merge_planning, phone_rules, vcf
+from . import address_rules, keys, merge_planning, phone_rules, preferences, vcf
 from .cleanup import CleanupError, Engine, Mode
 from .name_rules import NameOrder
-from .rule_set import rules as cleanup_rules
 from .storage import Snapshot, StorageError, Vault, write_download
 from .working import read as read_work
 
@@ -41,12 +40,9 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
                       help="Preferred order for proposed display names")
     scan.add_argument("--phone-region", type=phone_rules.scan_region, metavar="COUNTRY",
                       help="Country evidence for local numbers, as a two-letter region code")
-    scan.add_argument("--phone-format", type=phone_rules.Format, choices=tuple(phone_rules.Format),
-                      default=phone_rules.Format.INTERNATIONAL)
-    scan.add_argument("--region-style", type=address_rules.Style, choices=tuple(address_rules.Style),
-                      default=address_rules.Style.ABBREVIATED)
-    scan.add_argument("--street-style", type=address_rules.Style, choices=tuple(address_rules.Style),
-                      default=address_rules.Style.ABBREVIATED)
+    scan.add_argument("--phone-format", type=phone_rules.Format, choices=tuple(phone_rules.Format))
+    scan.add_argument("--region-style", type=address_rules.Style, choices=tuple(address_rules.Style))
+    scan.add_argument("--street-style", type=address_rules.Style, choices=tuple(address_rules.Style))
     scan.add_argument("--show-values", action="store_true", help="Show proposed values in a private terminal")
     for name in ("inspect", "backup", "export"):
         command = commands.add_parser(name)
@@ -76,11 +72,11 @@ def _summary(snapshot) -> dict:
     }
 
 
-def _scan(snapshot: Snapshot, engine: Engine, show_values: bool, pair_modes) -> None:
+def _scan(snapshot: Snapshot, engine: Engine, show_values: bool, pair_modes, phone_region=None) -> None:
     if any(issue.blocking for issue in snapshot.issues):
         raise CleanupError("Resolve the import integrity issues before running cleanup.")
     cards = {record.id: record.card for record in snapshot.records}
-    pairs = merge_planning.analyze(cards, overrides=pair_modes)
+    pairs = merge_planning.analyze(cards, overrides=pair_modes, phone_region=phone_region)
     print(json.dumps({"session": snapshot.id, "sha256": snapshot.sha256, "contacts": len(snapshot.records)}))
     scans = engine.scan_session(cards.values())
     for record, findings in zip(snapshot.records, scans, strict=True):
@@ -162,13 +158,14 @@ def main(argv: list[str] | None = None) -> int:
             state = read_work(vault, args.session)
             if state.migration_only:
                 raise CleanupError("Migration-only sessions bypass cleanup.")
-            rules = cleanup_rules(name_order=args.name_order, phone_format=args.phone_format,
-                                  phone_region=args.phone_region, region_style=args.region_style,
-                                  street_style=args.street_style)
-            modes = dict(args.mode)
-            pair_modes = {rule: modes.pop(rule) for rule in merge_planning.MATCH_MODES if rule in modes}
-            engine = Engine(rules, modes)
-            _scan(state.snapshot, engine, args.show_values, pair_modes)
+            profile = state.configuration.effective().public()
+            for key in ("name_order", "phone_format", "phone_region", "region_style", "street_style"):
+                if (value := getattr(args, key)) is not None:
+                    profile[key] = value
+            profile["modes"].update(args.mode)
+            configured = preferences.parse_profile(profile)
+            _scan(state.snapshot, preferences.engine(configured), args.show_values, configured.pair_modes(),
+                  configured.phone_region)
         elif args.command == "list-backups":
             print(json.dumps(vault.backup_ids()))
         elif args.command == "backup":

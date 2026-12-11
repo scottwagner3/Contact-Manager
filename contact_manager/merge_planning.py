@@ -192,6 +192,12 @@ def _apply_modes(match, modes):
     return replace(match, rules=active, mode=mode)
 
 
+def evidence(cards, *, overrides=None, phone_region=None):
+    modes = _available_modes(overrides)
+    detection = detect(cards, phone_region=phone_region)
+    return replace(detection, matches=tuple(active for match in detection.matches if (active := _apply_modes(match, modes))))
+
+
 def _decision_fingerprint(match, a, b, alternatives):
     digest = sha256()
     for value in (*match.contacts, *match.rules, match.mode, *alternatives):
@@ -204,11 +210,10 @@ def _decision_fingerprint(match, a, b, alternatives):
 
 
 def analyze(cards: Mapping[str, Card], *, overrides: Mapping[str, Mode] | None = None,
-            declined: Set[str] = frozenset()) -> Analysis:
+            declined: Set[str] = frozenset(), phone_region=None) -> Analysis:
     """Build fresh plans from the caller's current cards and optional session declines."""
-    modes = _available_modes(overrides)
-    detection = detect(cards)
-    matches = tuple(active for match in detection.matches if (active := _apply_modes(match, modes)))
+    detection = evidence(cards, overrides=overrides, phone_region=phone_region)
+    matches = detection.matches
     neighbors = defaultdict(set)
     for match in matches:
         if match.mode != Mode.MANUAL:

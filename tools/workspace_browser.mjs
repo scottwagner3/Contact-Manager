@@ -38,7 +38,7 @@ with TemporaryDirectory(prefix="contact-manager-browser-") as directory:
             pass
 `;
 
-test("review, merge, restore and reconcile synthetic contacts in Chromium", {timeout: 60000}, async () => {
+test("review, reconcile, configure and recover synthetic contacts in Chromium", {timeout: 60000}, async () => {
   const server = spawn(process.env.CONTACT_MANAGER_PYTHON || "python", ["-c", serverCode], {stdio: ["ignore", "pipe", "inherit"]});
   const lines = createInterface({input: server.stdout});
   let browser;
@@ -141,6 +141,7 @@ test("review, merge, restore and reconcile synthetic contacts in Chromium", {tim
     await page.getByRole("button", {name: "Avery North", exact: true}).click();
     assert.equal(await editor.getByLabel("Display name").inputValue(), "Avery North");
     await page.getByLabel("Appearance").selectOption("dark");
+    await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
     assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
     await page.setViewportSize({width: 390, height: 844});
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -264,6 +265,73 @@ workbook.save(sys.stdout.buffer)
     await page.getByText("The last action was undone and findings were rechecked.").waitFor();
     await page.getByRole("button", {name: "Contacts", exact: true}).click();
     await page.getByRole("button", {name: "Taylor Vale", exact: true}).waitFor();
+
+    await page.getByRole("button", {name: "Settings", exact: true}).click();
+    await page.getByLabel("Interface text size").selectOption("large");
+    await page.waitForFunction(() => document.documentElement.dataset.text === "large");
+    await page.getByLabel("Interface contrast").selectOption("high");
+    await page.waitForFunction(() => document.documentElement.dataset.contrast === "high");
+    await page.getByLabel("Phone display format").selectOption("e164");
+    await page.getByText("Advanced cleanup rules").click();
+    await page.getByLabel("Find rules").fill("R054");
+    assert.equal(await page.getByLabel("R054 mode").locator("option[value='A']").count(), 0);
+    await page.getByLabel("Find rules").fill("R152");
+    assert.equal(await page.getByLabel("R152 mode").locator("option[value='I']").count(), 0);
+    await page.getByRole("button", {name: "Save Standard profile"}).click();
+    await page.getByText("Standard profile saved.", {exact: true}).waitFor();
+    await page.getByLabel("Settings scope").selectOption("session");
+    assert.match(await page.getByLabel("Phone display format").locator("option:checked").textContent(), /Inherit International/);
+    await page.getByLabel("Use the latest Standard snapshot and retain these overrides").check();
+    await page.getByRole("button", {name: "Save session overrides"}).click();
+    await page.getByText("Session settings saved and findings rescanned.").waitFor();
+    assert.match(await page.getByLabel("Phone display format").locator("option:checked").textContent(), /Inherit Compact/);
+    const preferencesDownload = page.waitForEvent("download");
+    await page.getByRole("button", {name: "Download preferences"}).click();
+    const preferences = JSON.parse(await readFile(await (await preferencesDownload).path(), "utf8"));
+    assert.deepEqual(Object.keys(preferences.preferences).sort(), ["display", "regionConfirmed", "retentionDays", "standard"]);
+    assert.equal(preferences.preferences.standard.phone_format, "e164");
+    await page.reload();
+    await page.waitForFunction(() => document.documentElement.dataset.text === "large" &&
+      document.documentElement.dataset.theme === "dark" && document.documentElement.dataset.contrast === "high");
+    const name = await page.locator(".top-session").textContent();
+    await page.getByRole("button", {name: "Contacts", exact: true}).click();
+    await page.getByRole("button", {name: "Taylor Vale", exact: true}).click();
+    await editor.getByLabel("Display name").fill("Taylor Unsaved Synthetic Draft");
+    await editor.getByRole("button", {name: "Stage changes"}).click();
+    await editor.getByText("Staged locally", {exact: true}).waitFor();
+    await page.getByRole("button", {name: "Dashboard"}).click();
+    page.once("dialog", dialog => dialog.dismiss());
+    await page.getByRole("button", {name: /Close session/}).click();
+    assert.equal(await page.locator(".top-session").textContent(), name);
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", {name: /Close session/}).click();
+    await page.getByRole("button", {name: "Resume last session"}).click();
+    await page.getByText("Saved session reopened from its verified backup.").waitFor();
+    await page.getByRole("button", {name: "Contacts", exact: true}).click();
+    await page.getByRole("button", {name: "Taylor Vale", exact: true}).waitFor();
+
+    await page.getByRole("button", {name: "Storage and recovery", exact: true}).click();
+    const storage = page.getByRole("region", {name: "Saved session storage"});
+    const workingRow = storage.getByRole("listitem").filter({hasText: name});
+    await workingRow.waitFor();
+    assert.equal(await workingRow.getByRole("button", {name: "Delete working session"}).isDisabled(), true);
+    await page.getByRole("button", {name: "Dashboard"}).click();
+    await page.getByRole("button", {name: "Close session", exact: true}).click();
+    await page.getByRole("button", {name: "Storage and recovery", exact: true}).click();
+    page.once("dialog", dialog => dialog.accept());
+    await workingRow.getByRole("button", {name: "Delete working session"}).click();
+    await page.getByText("Working session deleted. The original backup was retained.").waitFor();
+    await page.getByLabel("Review detached originals after").selectOption("30");
+    await page.getByText("Backup retention preference saved.").waitFor();
+    const archive = page.getByRole("region", {name: "Original backup retention"}).getByRole("listitem")
+      .filter({hasText: "merge-fixture.vcf"});
+    const detachedDownload = page.waitForEvent("download");
+    await archive.getByRole("button", {name: "Download detached original"}).click();
+    assert.deepEqual(await readFile(await (await detachedDownload).path()), mergedFixture);
+    page.once("dialog", dialog => dialog.accept());
+    await archive.getByRole("button", {name: "Delete detached backup"}).click();
+    await page.getByText("Detached original backup deleted.").waitFor();
+    await storage.getByText("Synthetic workspace", {exact: true}).waitFor();
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
   } finally {

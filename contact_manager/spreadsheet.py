@@ -19,7 +19,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
-from . import duplicate_rules, modified_export, review, spreadsheet_io as excel, vcf, working
+from . import merge_planning, modified_export, review, spreadsheet_io as excel, vcf, working
 from .contact_fields import split_value, unescape
 from .storage import Record, StorageError
 
@@ -200,7 +200,9 @@ def _issues(state, selected):
         if item["contact"] in selected:
             for affected in item["fields"]:
                 messages[item["contact"]][affected["index"]].add(f'{item["rule"]} · {item["reason"]}')
-    duplicates = duplicate_rules.detect({record.id: record.card for record in state.snapshot.records})
+    profile = state.configuration.effective()
+    duplicates = merge_planning.evidence({record.id: record.card for record in state.snapshot.records},
+                                         overrides=profile.pair_modes(), phone_region=profile.phone_region)
     for match in duplicates.matches:
         for contact in match.contacts:
             if contact in selected:
