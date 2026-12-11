@@ -9,6 +9,7 @@ Private project for a privacy-focused cross-platform contact cleanup, migration 
 - ARCHITECTURE.md: technical decisions and security
 - TESTING.md: acceptance criteria
 - ROADMAP.md: development sequencing and dependency candidates
+- REQUIREMENTS_COVERAGE.md and RELEASE_READINESS.md: retained requirements, benchmark results and outstanding release gates
 
 ## Status
 The local CLI uses an encrypted vault for offline VCF processing. The cleanup scan previews findings for names, phones, email, Canadian or US postal addresses, organization data and other contact fields on verified imports. Use synthetic data for development. See the [dependency audit](DEPENDENCY_AUDIT.md) and [progress](PROGRESS.md) for validation and platform limits.

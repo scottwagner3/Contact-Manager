@@ -67,6 +67,10 @@ test("review, reconcile, configure, recover and migrate synthetic contacts in Ch
     await page.goto(url);
     await page.getByRole("heading", {name: "Dashboard"}).waitFor();
     assert.equal(new URL(page.url()).hash, "");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.getByRole("link", {name: "Skip to workspace"}).evaluate(link => document.activeElement === link), true);
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.activeElement?.id === "main");
     await page.getByRole("button", {name: "New import"}).click();
     await page.getByLabel("Source", {exact: true}).selectOption("icloud");
     await page.getByLabel("Workflow").selectOption("combined");

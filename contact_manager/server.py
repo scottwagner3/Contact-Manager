@@ -7,7 +7,8 @@ import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from secrets import compare_digest
-from threading import Lock
+from threading import BoundedSemaphore, Lock
+from time import monotonic
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from . import keys, spreadsheet_io, vcf
@@ -21,6 +22,22 @@ CSP = (
     "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 MAX_JSON_BYTES = 1024 * 1024
+MAX_CONNECTIONS = 16
+SOCKET_IDLE_SECONDS = 5
+UPLOAD_SECONDS = 30
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _invalid_constant(_):
+    raise ValueError("Invalid JSON number")
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -29,6 +46,7 @@ class LocalServer(ThreadingHTTPServer):
         self.csrf = secrets.token_hex(32)
         self.workspace = Workspace(vault) if vault else None
         self.workspace_lock = Lock()
+        self._connections = BoundedSemaphore(MAX_CONNECTIONS)
         self.assets = {
             "/": ("text/html; charset=utf-8", (frontend / "index.html").read_bytes()),
             "/assets/main.js": ("text/javascript; charset=utf-8", (frontend / "dist/main.js").read_bytes()),
@@ -51,8 +69,24 @@ class LocalServer(ThreadingHTTPServer):
 
     def get_request(self):
         connection, address = super().get_request()
-        connection.settimeout(5)
+        connection.settimeout(SOCKET_IDLE_SECONDS)
         return connection, address
+
+    def process_request(self, request, client_address):
+        if not self._connections.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._connections.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._connections.release()
 
     def handle_error(self, request, client_address):
         # Unexpected HTTP failures must never log request data or headers.
@@ -168,15 +202,31 @@ class LocalHandler(BaseHTTPRequestHandler):
             raise WorkspaceError("The file or draft exceeds the upload limit.", 413)
         if not size:
             raise WorkspaceError("Choose a nonempty file or send a valid draft.")
-        result = self.rfile.read(size)
-        if len(result) != size:
-            raise WorkspaceError("The upload was interrupted. Choose the file again.")
-        return result
+        deadline = monotonic() + UPLOAD_SECONDS
+        previous_timeout = self.connection.gettimeout()
+        result = bytearray()
+        try:
+            while len(result) < size:
+                remaining_time = deadline - monotonic()
+                if remaining_time <= 0:
+                    raise TimeoutError
+                self.connection.settimeout(min(SOCKET_IDLE_SECONDS, remaining_time))
+                # read1 issues at most one raw read. A trickle of bytes cannot
+                # reset the total upload deadline or indefinitely hold the vault lock.
+                chunk = self.rfile.read1(min(size - len(result), 64 * 1024))
+                if not chunk:
+                    raise WorkspaceError("The upload was interrupted. Choose the file again.")
+                result.extend(chunk)
+            return bytes(result)
+        except TimeoutError:
+            raise WorkspaceError("The upload timed out. Choose the file again.", 408) from None
+        finally:
+            self.connection.settimeout(previous_timeout)
 
     @staticmethod
     def _object(value: str | bytes) -> dict:
         try:
-            result = json.loads(value)
+            result = json.loads(value, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
         except (ValueError, RecursionError):
             raise WorkspaceError("The request data is malformed.") from None
         if not isinstance(result, dict):
