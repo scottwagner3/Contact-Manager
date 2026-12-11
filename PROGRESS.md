@@ -114,3 +114,11 @@ Linux x86-64 ran 98 tests. 97 passed and the native credential-store test was sk
 - R054 keeps a straightforward single-word token whole and can present a short token as a possible acronym without expanding it. Recognizable hyphenated tokens still use the explicit separators. The candidate requires approval, and the domain alone cannot verify affiliation or preferred styling.
 - Ambiguous shapes, unsupported suffixes or subdomains, and tokens that repeat the contact name with spaces removed go to manual review. Known consumer, ISP and relay domains are excluded locally. Existing organization values and the original email fields remain protected.
 - The Linux regression suite ran 100 tests with 99 passed and the native credential-store test skipped. Focused synthetic cases cover single words, possible acronyms, ambiguous tokens, provider exclusions, and conflicting evidence. PR #5 tracks cross-platform verification for this revision.
+
+## Milestone 3D duplicate detection and merge planning
+
+### Checkpoint 1: direct duplicate detection
+
+Implemented offline, indexed comparison for R084–R093 and R100–R102. Exact identity compares every ordered original property, group, parameter and logical value, including UID, revision, unknown fields and photos. Probable pairs require independent contact evidence. Shared household or business numbers and incomplete evidence produce manual findings. Distinct business locations remain separate. Common keys have a bounded comparison bucket and produce review notices for R103. Duplicate provider UIDs are indexed for R143 without changing internal IDs.
+
+The first six isolated synthetic tests passed. Merge previews, session decline fingerprints, rule interaction planning, remaining field rules, CLI integration, the full rule inventory and scale validation remain for the next checkpoints.
