@@ -7,6 +7,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
+from contact_manager import storage
 from contact_manager.server import FRONTEND, LocalServer
 from contact_manager.storage import Vault
 from contact_manager.vcf import MAX_FILE_BYTES
@@ -138,7 +139,8 @@ class WorkspaceHTTPTests(unittest.TestCase):
         self.assertEqual(self.post("/api/contact/validate", {**payload, "basis": "stale"})[0], 409)
         uid = next(field for field in details["fields"] if field["name"] == "UID")
         bad_edit = {"index": uid["index"], "name": "UID", "parts": ["replacement"], "label": None}
-        self.assertEqual(self.post("/api/contact/validate", {**payload, "edits": [bad_edit]})[0], 422)
+        status, result = self.post("/api/contact/validate", {**payload, "edits": [bad_edit]})
+        self.assertEqual(status, 422, result)
         linked = next(field for field in details["fields"] if field["group"] and field["name"] == "TEL")
         removal = {"index": linked["index"], "name": "TEL", "parts": None, "label": None}
         self.assertEqual(self.post("/api/contact/validate", {**payload, "edits": [removal]})[0], 422)
@@ -165,3 +167,207 @@ class WorkspaceHTTPTests(unittest.TestCase):
         payload = {"session": session, "contact": contact, "basis": active["basis"],
                    "edits": [{"index": None, "name": "EMAIL", "parts": ["review later"], "label": None}]}
         self.assertEqual(self.post("/api/contact/validate", payload), (200, {"state": "staged", "warnings": []}))
+
+    def _review_fixture(self, *, intent="combined", duplicate=False):
+        first = ["EMAIL:avery@EXAMPLE.INVALID", "NOTE:Synthetic note   ", "UID:synthetic-a"]
+        if duplicate:
+            first.append("EMAIL:avery@example.invalid")
+        data = vcard("North;Avery;;;", "Avery North", *first) + vcard(
+            "South;Taylor;;;", "Taylor South", "EMAIL:taylor@EXAMPLE.INVALID", "UID:synthetic-b")
+        status, session = self.upload(data, intent=intent)
+        self.assertEqual(status, 201)
+        return session, data
+
+    def _action(self, session, rows, status, choice=None):
+        return self.post("/api/review/decide", {
+            "session": session["id"], "basis": session["basis"], "epoch": session["epoch"],
+            "ids": [row["id"] for row in rows], "status": status, "choice": choice,
+            "revisions": {row["contact"]: row["revision"] for row in rows},
+        })
+
+    def test_bulk_approval_persists_and_reanalyses_then_undoes_as_one_action(self):
+        session, original = self._review_fixture()
+        identifier = session["id"]
+        archive = self.vault._archive_path(identifier)
+        sealed = archive.read_bytes()
+        rows = self.get("/api/review", session=identifier, category="Email", rule="R027")[1]["rows"]
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row["eligible"] for row in rows))
+        status, edited = self._action(session, rows, "accepted")
+        self.assertEqual(status, 200, edited)
+        self.assertTrue(edited["modified"])
+        self.assertEqual(edited["review"]["accepted"], 2)
+        self.assertEqual(self._action(session, rows, "accepted")[0], 409)
+        self.assertEqual(self.get("/api/review", session=identifier, rule="R027")[1]["total"], 0)
+        with self.assertRaisesRegex(ValueError, "Modified export"):
+            self.vault.export(identifier, selected=None)
+        self.post("/api/session/close", {"session": identifier})
+        reopened = self.post("/api/session/open", {"session": identifier})[1]
+        self.assertEqual(reopened["epoch"], edited["epoch"])
+        accepted = self.get("/api/review", session=identifier, status="accepted")[1]["rows"]
+        self.assertEqual(len(accepted), 2)
+        details = self.get("/api/contact", session=identifier, id=rows[0]["contact"])[1]
+        self.assertEqual(details["revision"], 1)
+        self.assertIn("avery@example.invalid", [field["original"] for field in details["fields"]])
+        restored = self.post("/api/session/undo", {"session": identifier, "basis": session["basis"],
+                                                   "epoch": reopened["epoch"]})[1]
+        self.assertFalse(restored["modified"])
+        self.assertEqual(restored["review"]["accepted"], 0)
+        self.assertEqual(self.vault.export(identifier, selected=None).payload, original)
+        self.assertEqual(archive.read_bytes(), sealed)
+
+    def test_rejection_survives_unrelated_editor_save_and_skips_are_filterable(self):
+        session, _ = self._review_fixture()
+        identifier = session["id"]
+        rows = self.get("/api/review", session=identifier, rule="R027")[1]["rows"]
+        row = rows[0]
+        status, session = self._action(session, [row], "rejected")
+        self.assertEqual(status, 200)
+        status, session = self._action(session, [rows[1]], "skipped")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.get("/api/review", session=identifier, status="skipped")[1]["total"], 1)
+        contact = self.get("/api/contact", session=identifier, id=row["contact"])[1]
+        note = next(f for f in contact["fields"] if f["name"] == "NOTE")
+        draft = {"session": identifier, "contact": row["contact"], "basis": contact["basis"],
+                 "revision": contact["revision"], "edits": [
+                     {"name": "NOTE", "index": note["index"], "parts": ["Edited synthetic note"], "label": None},
+                 ]}
+        token = self.post("/api/contact/validate", draft)[1]["token"]
+        self.assertEqual(self.post("/api/contact/save", draft)[0], 409)
+        self.assertEqual(self.post("/api/contact/save", {**draft, "token": token, "edits": []})[0], 409)
+        self.assertEqual(self.post("/api/contact/save", {**draft, "token": token})[0], 200)
+        self.assertEqual(self.post("/api/contact/save", {**draft, "token": token})[0], 409)
+        self.assertEqual(self.get("/api/review", session=identifier, status="rejected")[1]["rows"][0]["id"], row["id"])
+        after = self.get("/api/contact", session=identifier, id=row["contact"])[1]
+        self.assertEqual(after["revision"], contact["revision"] + 1)
+        self.assertIn("Edited synthetic note", [prop["original"] for prop in after["fields"]])
+
+    def test_overlapping_suggestions_and_migration_do_not_apply(self):
+        session, payload = self._review_fixture(duplicate=True)
+        identifier = session["id"]
+        rows = self.get("/api/review", session=identifier, rule="R027")[1]["rows"]
+        held = next(row for row in rows if row["blockedBy"])
+        self.assertFalse(held["eligible"])
+        self.assertEqual(self._action(session, rows, "accepted")[0], 409)
+        self.assertEqual(self.vault.export(identifier, selected=None).payload, payload)
+        self.post("/api/session/close", {"session": identifier})
+        migration, _ = self._review_fixture(intent="migration")
+        identifier = migration["id"]
+        self.assertEqual(self.get("/api/review", session=identifier)[1]["total"], 0)
+        self.assertEqual(self.post("/api/session/undo", {"session": identifier, "basis": migration["basis"], "epoch": 0})[0], 409)
+        for path in ("/api/contact/save", "/api/review/decide", "/api/session/undo"):
+            self.assertEqual(self.request("POST", path, {**self.mutation, "X-Contact-CSRF": "wrong"})[0], 403)
+
+    def test_note_extraction_needs_explicit_retention_choice(self):
+        data = vcard("North;Avery;;;", "Avery North", "NOTE:Email: synthetic@example.invalid")
+        status, session = self.upload(data)
+        self.assertEqual(status, 201)
+        row, = self.get("/api/review", session=session["id"], rule="R036")[1]["rows"]
+        self.assertTrue(row["eligible"])
+        self.assertEqual(self._action(session, [row], "accepted")[0], 409)
+        self.assertEqual(self._action(session, [row], "accepted", "keep-note")[0], 200)
+        card = self.get("/api/contact", session=session["id"], id=row["contact"])[1]
+        self.assertEqual([(field["name"], field["original"]) for field in card["fields"][-2:]],
+                         [("NOTE", "Email: synthetic@example.invalid"), ("EMAIL", "synthetic@example.invalid")])
+
+    def test_recurring_approval_is_actionable_and_undo_restores_each_occurrence(self):
+        session, original = self._review_fixture()
+        identifier = session["id"]
+        archive = self.vault._archive_path(identifier)
+        encrypted_original = archive.read_bytes()
+
+        def queue(rule, status, contact=None):
+            filters = {"rule": rule, "status": status}
+            if contact is not None:
+                filters["contact"] = contact
+            code, result = self.get("/api/review", session=identifier, **filters)
+            self.assertEqual(code, 200, result)
+            return result["rows"]
+
+        def decide(active, finding, status):
+            code, result = self._action(active, [finding], status)
+            self.assertEqual(code, 200, result)
+            return result
+
+        def reopen():
+            self.assertEqual(self.post("/api/session/close", {"session": identifier})[0], 200)
+            code, active = self.post("/api/session/open", {"session": identifier})
+            self.assertEqual(code, 200, active)
+            return active
+
+        first, other = queue("R027", "pending")
+        contact = first["contact"]
+        note, = queue("R123", "pending", contact)
+        session = decide(session, note, "rejected")
+        session = decide(session, other, "skipped")
+        session = decide(session, first, "accepted")
+        self.assertEqual(queue("R027", "pending", contact), [])
+
+        code, details = self.get("/api/contact", session=identifier, id=contact)
+        self.assertEqual(code, 200, details)
+        email = next(field for field in details["fields"] if field["name"] == "EMAIL")
+        self.assertEqual(email["original"], "avery@example.invalid")
+        draft = {"session": identifier, "contact": contact, "basis": details["basis"], "revision": details["revision"],
+                 "edits": [{"name": "EMAIL", "index": email["index"], "parts": ["avery@EXAMPLE.INVALID"], "label": None}]}
+        code, staged = self.post("/api/contact/validate", draft)
+        self.assertEqual(code, 200, staged)
+        code, saved = self.post("/api/contact/save", {**draft, "token": staged["token"]})
+        self.assertEqual(code, 200, saved)
+        session = reopen()
+        self.assertEqual(session["epoch"], saved["epoch"])
+        recurring, = queue("R027", "pending", contact)
+        self.assertEqual(recurring["id"], first["id"])
+        self.assertEqual(recurring["revision"], 2)
+        self.assertTrue(recurring["eligible"])
+        accepted, = queue("R027", "accepted", contact)
+        self.assertNotEqual(recurring["id"], accepted["id"])
+
+        session = decide(session, recurring, "accepted")
+        session = reopen()
+        approvals = queue("R027", "accepted", contact)
+        self.assertEqual({entry["revision"] for entry in approvals}, {0, 2})
+        self.assertEqual(len({entry["id"] for entry in approvals}), 2)
+        self.assertEqual(queue("R027", "pending", contact), [])
+
+        with storage._database(self.vault.catalog, self.vault.key, "ro") as conn:
+            history = [json.loads(data) for data, in conn.execute(
+                "SELECT changes FROM change_history WHERE session_id = ? ORDER BY id", (identifier,))]
+        self.assertEqual(len(history), 5)
+        self.assertEqual(history[2]["cards"][contact], history[4]["cards"][contact])
+        self.assertEqual(history[3]["cards"][contact], list(reversed(history[2]["cards"][contact])))
+        self.assertEqual([next(iter(history[i]["decisions"].values()))[1]["status"] for i in (2, 4)],
+                         ["accepted", "accepted"])
+
+        for pending, approvals_count in ((1, 1), (0, 1), (1, 0)):
+            with self.subTest(pending=pending, approvals=approvals_count):
+                code, session = self.post("/api/session/undo", {
+                    "session": identifier, "basis": session["basis"], "epoch": session["epoch"],
+                })
+                self.assertEqual(code, 200, session)
+                self.assertEqual(len(queue("R027", "pending", contact)), pending)
+                self.assertEqual(len(queue("R027", "accepted", contact)), approvals_count)
+                self.assertEqual([row["id"] for row in queue("R123", "rejected", contact)], [note["id"]])
+                self.assertEqual([row["id"] for row in queue("R027", "skipped")], [other["id"]])
+        self.assertFalse(session["modified"])
+        self.assertEqual(self.vault.export(identifier, selected=None).payload, original)
+        self.assertEqual(archive.read_bytes(), encrypted_original)
+
+    def test_undo_approval_restores_prior_skip_for_the_same_evidence(self):
+        session, _ = self._review_fixture()
+        identifier = session["id"]
+        first, _ = self.get("/api/review", session=identifier, rule="R027")[1]["rows"]
+        code, skipped = self._action(session, [first], "skipped")
+        self.assertEqual(code, 200, skipped)
+        finding, = self.get("/api/review", session=identifier, rule="R027", status="skipped")[1]["rows"]
+        code, approved = self._action(skipped, [finding], "accepted")
+        self.assertEqual(code, 200, approved)
+        self.assertEqual(self.get("/api/review", session=identifier, status="skipped")[1]["total"], 0)
+        code, undone = self.post("/api/session/undo", {
+            "session": identifier, "basis": approved["basis"], "epoch": approved["epoch"],
+        })
+        self.assertEqual(code, 200, undone)
+        restored, = self.get("/api/review", session=identifier, status="skipped")[1]["rows"]
+        self.assertEqual(restored["id"], first["id"])
+        self.assertEqual(restored["revision"], 2)
+        self.assertTrue(restored["eligible"])
+        self.assertEqual(self.get("/api/review", session=identifier, status="accepted")[1]["total"], 0)

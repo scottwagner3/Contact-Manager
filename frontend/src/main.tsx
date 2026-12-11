@@ -1,12 +1,13 @@
 import {useEffect, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
 import {api, errorMessage, providers, readPref, writePref,
-  type Active, type Contact, type Draft, type Home, type List, type Setup} from "./api";
+  type Active, type Contact, type Draft, type Home, type List, type ReviewRow, type Setup} from "./api";
 import {Editor, emptyDraft} from "./editor";
+import {Review, ReviewStats} from "./review";
 import "./styles.css";
 
-type Page = "dashboard" | "contacts" | "import";
-const titles: Record<Page, string> = {dashboard: "Dashboard", contacts: "Contacts", import: "Import vCard"};
+type Page = "dashboard" | "contacts" | "import" | "review";
+const titles: Record<Page, string> = {dashboard: "Dashboard", contacts: "Contacts", import: "Import vCard", review: "Cleanup review"};
 const themeOptions = ["system", "light", "dark"];
 
 function App() {
@@ -18,6 +19,9 @@ function App() {
   const [theme, setTheme] = useState(() => readPref("theme", "system"));
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [selected, setSelected] = useState<Contact | null>(null);
+  const [reviewContact, setReviewContact] = useState("");
+  const [reviewCategory, setReviewCategory] = useState("");
+  const [highlighted, setHighlighted] = useState<number[]>([]);
   const [notice, setNotice] = useState("");
   const [importing, setImporting] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
@@ -84,6 +88,30 @@ function App() {
     finally {setBusy(false);}
   }
 
+  function saved(updated: Active, message: string) {
+    if (currentSession.current !== updated.id) return;
+    setHome(previous => previous ? {...previous, active: updated} : previous);
+    setNotice(message);
+  }
+
+  function openReview(category = "", contact = "") {
+    setReviewCategory(category);
+    setReviewContact(contact);
+    navigate("review");
+  }
+
+  function editFinding(row: ReviewRow) {
+    setSelected({id: row.contact, name: row.contactName, organization: "", email: "", phone: "", kind: ""});
+    setHighlighted([...row.fields.map(field => field.index),
+      ...row.changes.flatMap(change => change.field.index === null ? [] : [change.field.index])]);
+    navigate("contacts");
+  }
+
+  function undo() {
+    if (!active || !window.confirm("Undo the latest saved edit or review decision in this session?")) return;
+    void run(async () => saved(await api.undo(active), "The last action was undone and findings were rechecked."));
+  }
+
   async function closeSession() {
     if (!active || draftCount && !window.confirm("Close this session and discard the drafts in this tab?")) return;
     await run(async () => {
@@ -92,6 +120,7 @@ function App() {
       setHome(previous => previous ? {...previous, active: null} : previous);
       setDrafts({});
       setSelected(null);
+      setHighlighted([]);
       setPage("dashboard");
       setNotice("Session closed. It is available under Saved sessions.");
     });
@@ -115,6 +144,10 @@ function App() {
           <span aria-hidden="true" className="nav-symbol">⌂</span>Dashboard</button>
         <button aria-current={page === "contacts" ? "page" : undefined} disabled={!active || importing} onClick={() => navigate("contacts")}>
           <span aria-hidden="true" className="nav-symbol">▤</span>Contacts</button>
+        <button aria-current={page === "review" ? "page" : undefined}
+          disabled={!active || active.migrationOnly || active.issues.some(issue => issue.blocking) || importing}
+          onClick={() => openReview()}>
+          <span aria-hidden="true" className="nav-symbol">✓</span>Cleanup review</button>
         <button aria-current={page === "import" ? "page" : undefined} disabled={!!active || importing} onClick={() => navigate("import")}>
           <span aria-hidden="true" className="nav-symbol">＋</span>Import vCard</button>
       </nav>
@@ -137,13 +170,13 @@ function App() {
           <div><h1 tabIndex={-1} ref={title}>{titles[page]}</h1>
             <p>{page === "dashboard" ? "Manage your verified imports and saved sessions." :
               page === "contacts" ? `Browse and stage edits for ${active?.name ?? "your contacts"}.` :
-              "Choose a source and keep a verified copy of the original."}</p></div>
+              page === "review" ? "Review suggestions for the current working contacts." : "Choose a source and keep a verified copy of the original."}</p></div>
           {page === "dashboard" && !active && <button className="primary" onClick={() => navigate("import")}>New import</button>}
         </div>
         {error && <p className="notice error" role="alert">{error}</p>}
         {notice && <p className="notice success" role="status">{notice}</p>}
         {page === "dashboard" && <Dashboard home={home} busy={busy} draftCount={draftCount} onImport={() => navigate("import")}
-          browse={() => navigate("contacts")} close={closeSession} download={() => active && run(async () => {
+          browse={() => navigate("contacts")} review={openReview} undo={undo} close={closeSession} download={() => active && run(async () => {
             await api.backup(active);
             setNotice("Verified original backup downloaded.");
           })} open={identifier => run(async () => {
@@ -151,7 +184,13 @@ function App() {
             setHome(previous => previous ? {...previous, active: opened} : previous);
             setNotice("Saved session reopened from its verified backup.");
           })} />}
-        {page === "contacts" && active && <Contacts key={active.id} active={active} selected={selected} select={setSelected}
+        {page === "review" && active && !active.migrationOnly && <Review key={active.id} active={active}
+          initialCategory={reviewCategory} initialContact={reviewContact} saved={saved} edit={editFinding}
+          refresh={() => run(async () => {setHome(await api.home());})} undo={undo}/>}
+        {page === "contacts" && active && <Contacts key={active.id} active={active} selected={selected}
+          select={contact => {setSelected(contact); setHighlighted([]);}}
+          highlighted={highlighted} reviewContact={id => openReview("", id)}
+          onSaved={updated => saved(updated, "Contact saved and findings rechecked.")}
           draft={selected ? drafts[selected.id] ?? emptyDraft : emptyDraft}
           flags={drafts} update={selected ? (draft) => {
             if (currentSession.current === active.id) setDrafts(previous => ({...previous, [selected.id]: draft}));
@@ -166,9 +205,10 @@ function prettyDate(value: string) {
   return new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"}).format(new Date(value));
 }
 
-function Dashboard({home, busy, draftCount, onImport, browse, close, download, open}: {
+function Dashboard({home, busy, draftCount, onImport, browse, review, undo, close, download, open}: {
   home: Home; busy: boolean; draftCount: number; onImport: () => void; browse: () => void;
   close: () => void; download: () => void; open: (id: string) => void;
+  review: (category?: string) => void; undo: () => void;
 }) {
   const {active, sessions} = home;
   const blocking = active?.issues.some(issue => issue.blocking) ?? false;
@@ -186,8 +226,10 @@ function Dashboard({home, busy, draftCount, onImport, browse, close, download, o
             <span className="badge success">Verified original</span>
             <h3>{active.name}</h3>
             <p>{active.filename}</p>
-            {active.setup && <p>{providers[active.setup.source]} → {providers[active.setup.destination]} · {active.setup.intent === "migration" ? "Migration only" : "Organize contacts"}</p>}
+            {active.setup && <p>{providers[active.setup.source]} → {providers[active.setup.destination]} · {active.migrationOnly ? "Migration only" : active.setup.intent === "combined" ? "Cleanup and migration" : "Cleanup only"}</p>}
           </div>
+          {active.modified && <p className="notice warning" role="status">Working contacts have saved edits. The original backup is downloadable. Exporting edited contacts requires independent validation in a later release.</p>}
+          {active.migrationOnly && <p className="notice" role="status">Migration only bypasses optional cleanup. The verified original is available.</p>}
           {blocking && <p className="notice warning" role="status">The backup is safe. This file has integrity issues, so recovered contacts are available for inspection only.</p>}
           {active.issues.length > 0 && <details className="import-issues">
             <summary>{active.issues.length} import {active.issues.length === 1 ? "issue" : "issues"}</summary>
@@ -199,6 +241,7 @@ function Dashboard({home, busy, draftCount, onImport, browse, close, download, o
           <div className="actions">
             <button className="primary" disabled={!active.contacts} onClick={browse}>Browse contacts</button>
             <button className="secondary" disabled={busy} onClick={download}>Download original</button>
+            {active.undoAvailable && <button className="secondary" disabled={busy} onClick={undo}>Undo last action</button>}
             <button className="plain" disabled={busy} onClick={close}>Close session{draftCount > 0 ? "…" : ""}</button>
           </div>
         </> : <div className="empty">
@@ -219,6 +262,7 @@ function Dashboard({home, busy, draftCount, onImport, browse, close, download, o
         {!!active && sessions.length > 1 && <p className="muted small">Close the current session to open another.</p>}
       </section>
     </div>
+    {active && !active.migrationOnly && !blocking && <ReviewStats active={active} open={review}/>}
   </>;
 }
 
@@ -255,7 +299,8 @@ function Importer({onImported, setImporting}: {onImported: (active: Active) => P
           {Object.entries(providers).map(([key, value]) => <option key={key} value={key}>{value}</option>)}</select></label>
       </div>
       <label className="field">Workflow<select aria-label="Workflow" value={setup.intent} onChange={event => setSetup({...setup, intent: event.target.value as Setup["intent"]})}>
-        <option value="cleanup">Organize contacts</option><option value="migration">Migration only</option>
+        <option value="cleanup">Cleanup only</option><option value="migration">Migration only</option>
+        <option value="combined">Cleanup and migration</option>
       </select></label>
       <p className="muted small">Use a vCard exported from the source. Check how your destination handles repeated imports before migrating contacts.</p>
       <button className="primary" onClick={() => setStep(2)}>Continue to file</button>
@@ -294,9 +339,10 @@ function Importer({onImported, setImporting}: {onImported: (active: Active) => P
   </section>;
 }
 
-function Contacts({active, selected, select, draft, flags, update}: {
+function Contacts({active, selected, select, draft, flags, update, onSaved, highlighted, reviewContact}: {
   active: Active; selected: Contact | null; select: (value: Contact | null) => void;
   draft: Draft; flags: Record<string, Draft>; update: (draft: Draft) => void;
+  onSaved: (session: Active) => void; highlighted: number[]; reviewContact: (id: string) => void;
 }) {
   const cachedSort = readPref("sort", "name:asc");
   const [sort, setSort] = useState(/^(name|organization|email):(asc|desc)$/.test(cachedSort) ? cachedSort : "name:asc");
@@ -322,7 +368,7 @@ function Contacts({active, selected, select, draft, flags, update}: {
         });
     }, search ? 160 : 0);
     return () => {window.clearTimeout(timer); controller.abort();};
-  }, [active.id, sort, filter, search, page, attempt]);
+  }, [active.id, active.epoch, sort, filter, search, page, attempt]);
 
   function toggleColumn(name: string) {
     const next = columns.includes(name) ? columns.filter(col => col !== name) : [...columns, name];
@@ -380,7 +426,12 @@ function Contacts({active, selected, select, draft, flags, update}: {
           {!!active.contacts && <button className="secondary" onClick={() => {setSearch(""); setFilter("all"); setPage(1);}}>Clear filters</button>}
         </div>}
     </section>
-    {selected && <Editor key={selected.id} session={active} contact={selected} draft={draft} update={update} close={() => select(null)}/>}
+    {selected && <div className="contact-drawer">
+      {!active.migrationOnly && !active.issues.some(issue => issue.blocking) && <button className="secondary"
+        onClick={() => reviewContact(selected.id)}>Review this contact</button>}
+      <Editor key={selected.id} session={active} contact={list?.contacts.find(row => row.id === selected.id) ?? selected}
+        draft={draft} update={update} close={() => select(null)} onSaved={onSaved} highlighted={highlighted}/>
+    </div>}
   </div>;
 }
 

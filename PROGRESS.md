@@ -248,3 +248,39 @@ A local Chromium interaction test passed on a synthetic encrypted vault, includi
 Cleanup review and approval queues, automated application, persisted decisions, editing transactions, undo/history, duplicate merging and independently validated modified exports remain for 4B/4C. Staging uses snapshot and property references. A future apply operation must reverify the backup and original inputs inside its transaction. Provider verification, Apple Silicon and other browser/assistive technology combinations remain unverified.
 
 Local validation completed the frontend type check and bundle, the 126-test Python regression suite with 125 passes and the Linux native-credential skip, and the Chromium interaction test at desktop and narrow viewport widths. The browser exercised the same production API and verified the backup bytes, draft isolation, absence of external requests and absence of page script errors. The review PR tracks the existing cross-platform CI matrix.
+
+## Milestone 4B cleanup review and safe editing
+
+### Checkpoint 1 · encrypted revision and undo foundation
+
+Started at the 4A merge, `03cc1a3`. Added encrypted working property overlays that reference exact immutable original properties and store only edited logical values. Stable contact IDs, protected properties and original bytes are preserved. Before any write, an immediate catalog transaction verifies the independent backup, original index, session basis and expected working revision. The same transaction records before/after snapshots and decisions. Sequential undo records an inverse event and advances revisions. Existing full and selected exports reject sessions with edited records. This gate allows the exact unmodified export again once sequential undo restores the original. The explicit original-backup path stays available.
+
+The initial storage suite and four new foundation regressions passed. Tests include storage reopen, stale revisions, a failing history trigger that rolls back all cards and decisions, protected metadata, exact backups, export gating and sequential undo. Application controls remain disconnected at this checkpoint.
+
+### Checkpoint 2 · review decisions and contact saves
+
+Registered one shared set of cleanup rules for the CLI and the workspace. The workspace runs the rules against verified working data. Review identities combine the session-scoped contact ID with the rule result and its affected source properties. Requests carry the session epoch and contact revision. Eligible bulk approval accepts at most one current proposal per contact and commits the whole selection as one changeset. Overlapping proposals, protected metadata and unsupported choices stay in manual review. Note extraction that can be applied requires explicit original-note retention. Rejecting or skipping a finding stores a session decision without writing contact properties. Unrelated edits preserve applicable decisions, and accepted changes are reanalyzed.
+
+Staged editor payloads are bound to the exact contact revision, fields and values by a per-launch token. The save transaction validates them again against the current working record. Grouped fields and unresolved metadata stay protected. Cleanup-only and combined sessions can review and edit; migration-only retains staging for inspection, bypasses the cleanup engine, and keeps saved records original. Existing exact backup download remains separate from the edited-export gate.
+
+Added authenticated integration cases for approval, decline/skip, reopen, overlapping suggestion protection, note retention, revision checks, and migration-only bypass. The tests exercise the existing loopback, session token, exact origin and CSRF defenses on the new mutation routes.
+
+### Checkpoint 3 · graphical review and validation
+
+The dashboard shows categorized pending and skipped findings plus approval and rejection counts. The review queue filters by contact, category, rule or status. Rows show original and proposed values, explanations, confidence, and the available decisions. The editor highlights affected fields and maintains a clear distinction between an in-tab draft and a saved working contact. Both the dashboard and review queue offer sequential undo. Confirmed saves, approvals, rejections, skips and undo survive reopening the session.
+
+| Requirements | 4B coverage and limits |
+| --- | --- |
+| F004–F006, F008–F010, F012, F021, F023, F027 | Verified original inside write transactions, per-contact revisions, atomic encrypted working changes and decisions, append-only before/after records, and sequential inverse changesets. General history browser, record/session restoration commands and dependency management for interactive merging remain for 4C. |
+| F061–F068, F070–F074, F083 | Shared default rules analyze verified cleanup and combined imports. Review counts and categories, original/proposed values, individual decisions, eligible bulk actions, and review of impacted fields are available. Automatic-mode candidates require explicit approval in this batch. The queue refreshes after each action. Advanced rule controls and permanent preference learning are outside 4B. |
+| F013, F017, F028, F075–F079 | Checkout supports cleanup-only, combined and migration-only choices. Migration bypasses cleanup and preserves the original path. Safe supported properties can be saved through the staged editor. UID, grouped and unsupported metadata stay protected. Edited-session exports are gated until independent validation is available. |
+
+The synthetic Chromium flow verifies approval, skip and reject filters, drafting and saving, exact original download, encrypted session reopen and sequential undo. The local Python suite ran 134 tests with 133 passes and the expected Linux native credential-store skip. The frontend type check and build passed. Cross-platform verification is tracked in the review PR.
+
+Interactive duplicate merges, full filtering and inspection of history, independent modified-export validation, Excel, provider-adapter verification, Apple Silicon and broader browser accessibility validation remain outstanding. The implementation adds no application dependency.
+
+### Independent review follow-up for PR #8
+
+A finding emitted by the current rules becomes actionable when a manual edit recreates it, even if its evidence fingerprint matches an earlier approval. Accepted occurrences are recorded per contact revision. They remain visible in the accepted queue and in encrypted changeset history alongside any recurring pending finding. Rejections and skips continue to follow unchanged evidence. Approving a dismissed finding clears its current dismissal, and sequential undo restores the previous decision and values atomically.
+
+Two synthetic regressions cover repeated approval across reopen, preservation of unrelated rejection and skip decisions, both approval events in history, sequential undo, exact original export after restoration, and undo of a prior skip. The frontend build and Chromium working-contact flow passed. The local Python suite reported 135 passes and the expected Linux native-credential skip. PR #8 tracks cross-platform verification for this follow-up.

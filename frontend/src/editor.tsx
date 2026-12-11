@@ -29,8 +29,9 @@ export {emptyDraft};
 
 function title(name: string) { return fieldNames[name] ?? name; }
 
-export function Editor({session, contact, draft, update, close}: {
+export function Editor({session, contact, draft, update, close, onSaved, highlighted}: {
   session: Active; contact: Contact; draft: Draft; update: (draft: Draft) => void; close: () => void;
+  onSaved: (active: Active) => void; highlighted: number[];
 }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState("");
@@ -40,6 +41,8 @@ export function Editor({session, contact, draft, update, close}: {
   useEffect(() => {heading.current?.focus();}, [contact.id]);
   const editMap = new Map(draft.edits.map((item) => [item.key, item]));
   const blocked = session.issues.some(issue => issue.blocking);
+  const stale = !!detail && draft.edits.length > 0 && draft.revision !== detail.revision;
+  const highlightedFields = new Set(highlighted);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -49,17 +52,17 @@ export function Editor({session, contact, draft, update, close}: {
       if (!controller.signal.aborted) setError(errorMessage(error));
     });
     return () => controller.abort();
-  }, [session.id, contact.id, attempt]);
+  }, [session.id, session.epoch, contact.id, attempt]);
 
   function change(edit: Edit) {
-    if (!detail) return;
+    if (!detail || stale) return;
     setError("");
     const field = edit.index === null ? null : detail.fields.find(item => item.index === edit.index);
     const unchanged = field?.parts && edit.parts && field.parts.length === edit.parts.length &&
       field.parts.every((part, i) => part === edit.parts?.[i]);
     const edits = draft.edits.filter(item => item.key !== edit.key);
     if (!unchanged && !(edit.index === null && edit.parts === null)) edits.push(edit);
-    update({edits, staged: false, warnings: []});
+    update({edits, revision: detail.revision, staged: false, warnings: []});
   }
 
   function add(name: string) {
@@ -67,12 +70,25 @@ export function Editor({session, contact, draft, update, close}: {
   }
 
   async function stage() {
-    if (!detail || blocked || !draft.edits.length) return;
+    if (!detail || blocked || stale || !draft.edits.length) return;
     setBusy(true);
     setError("");
     try {
       const result = await api.stage(session.id, detail, draft.edits);
-      update({...draft, staged: result.state === "staged", warnings: result.warnings});
+      update({...draft, staged: result.state === "staged", token: result.token, warnings: result.warnings});
+    } catch (failure) { setError(errorMessage(failure)); }
+    finally { setBusy(false); }
+  }
+
+  async function save() {
+    if (!detail || stale || blocked || session.migrationOnly || !draft.token) return;
+    if (!window.confirm("Save these changes to the encrypted working contact?")) return;
+    setBusy(true);
+    setError("");
+    try {
+      const active = await api.save(session.id, detail, draft);
+      update(emptyDraft);
+      onSaved(active);
     } catch (failure) { setError(errorMessage(failure)); }
     finally { setBusy(false); }
   }
@@ -84,30 +100,31 @@ export function Editor({session, contact, draft, update, close}: {
       <button className="icon-button" aria-label="Close contact details" onClick={close}>×</button>
     </div>
     <div className="editor-state">
-      <span className={draft.staged ? "badge success" : "badge"}>{draft.staged ? "Staged locally" : draft.edits.length ? "Draft in progress" : "Saved original"}</span>
+      <span className={draft.staged ? "badge success" : "badge"}>{draft.staged ? "Staged locally" : draft.edits.length ? "Draft in progress" : detail?.revision ? "Saved working contact" : "Saved original"}</span>
       <p>{draft.staged ? "These changes are staged in this tab. The saved contact is unchanged." :
         "Edit a draft while keeping the saved contact and its metadata intact."}</p>
     </div>
+    {stale && <p className="notice warning" role="alert">The contact changed. Discard this draft and start from the current values.</p>}
     {blocked && <p className="notice warning" role="status">This import has an integrity issue. Fields are available for inspection and staging is blocked.</p>}
     {!detail && !error && <p className="loading" role="status">Loading contact…</p>}
     {!detail && error && <div className="notice error" role="alert">{error} <button onClick={() => setAttempt(v => v + 1)}>Retry</button></div>}
     {detail && <>
       {detail.omittedFields > 0 && <p className="notice warning">{detail.omittedFields} additional properties are preserved in the original backup.</p>}
-      <fieldset className="editor-form" disabled={blocked || busy}>
+      <fieldset className="editor-form" disabled={blocked || stale || busy}>
         <legend className="sr-only">Structured fields</legend>
         {sections.map((section, i) => {
           const fields = detail.fields.filter(field => field.editable && section.names.includes(field.name));
           const additions = draft.edits.filter(edit => edit.index === null && section.names.includes(edit.name));
           const available = section.names.filter(name => repeatable.has(name) ||
             (!detail.fields.some(field => field.name === name) && !additions.some(item => item.name === name)));
-          return <details key={section.title} open={i < 2}>
+          return <details key={section.title} open={i < 2 || fields.some(field => highlightedFields.has(field.index))}>
             <summary>{section.title} <span>{fields.length + additions.length}</span></summary>
             <div className="editor-section">
               {!fields.length && !additions.length && <p className="muted small">No fields in this section.</p>}
               {fields.map(field => {
                 const key = String(field.index);
                 const edit = editMap.get(key) ?? {key, index: field.index, name: field.name, parts: field.parts, label: null};
-                return <FieldEditor key={key} edit={edit} original={field} change={change}
+                return <FieldEditor key={key} edit={edit} original={field} change={change} highlighted={highlightedFields.has(field.index)}
                   restore={() => change({...edit, parts: field.parts})}/>;
               })}
               {additions.map(edit => <FieldEditor key={edit.key} edit={edit} change={change}/>)}
@@ -123,7 +140,7 @@ export function Editor({session, contact, draft, update, close}: {
       </fieldset>
       <details className="metadata">
         <summary>Original metadata <span>{detail.fields.length}</span></summary>
-        <p className="muted small">vCard {detail.version}. Property names, linked groups, labels and parameters come from the original.</p>
+        <p className="muted small">vCard {detail.version}. Property names, linked groups, labels and parameters accompany the verified working record.</p>
         <dl>{detail.fields.map(field => <div key={field.index}>
           <dt>{title(field.name)} <code>{field.group ? field.group + "." : ""}{field.name}</code></dt>
           {field.label && <dd>Label: {field.label}</dd>}
@@ -140,9 +157,10 @@ export function Editor({session, contact, draft, update, close}: {
           {title(draft.edits[warning.edit]?.name ?? "Field")} · {warning.message}
         </li>)}</ul></div>}
       <div className="editor-actions">
-        <button className="primary" disabled={blocked || busy || !draft.edits.length || draft.staged} onClick={stage}>
+        <button className="primary" disabled={blocked || stale || busy || !draft.edits.length || draft.staged} onClick={stage}>
           {busy ? "Validating…" : "Stage changes"}
         </button>
+        {!session.migrationOnly && draft.staged && <button className="primary" disabled={blocked || stale || busy || !draft.token} onClick={save}>Save changes</button>}
         <button className="secondary" disabled={busy || !draft.edits.length} onClick={() => {
           if (window.confirm("Discard this contact's draft?")) {update(emptyDraft); setError("");}
         }}>Discard draft</button>
@@ -151,8 +169,8 @@ export function Editor({session, contact, draft, update, close}: {
   </aside>;
 }
 
-function FieldEditor({edit, original, change, restore}: {
-  edit: Edit; original?: Field; change: (edit: Edit) => void; restore?: () => void;
+function FieldEditor({edit, original, change, restore, highlighted}: {
+  edit: Edit; original?: Field; change: (edit: Edit) => void; restore?: () => void; highlighted?: boolean;
 }) {
   const name = title(edit.name);
   const values = edit.parts ?? [];
@@ -161,7 +179,7 @@ function FieldEditor({edit, original, change, restore}: {
   if (edit.parts === null) return <div className="field-card removed">
     <span>{name} marked for removal</span><button className="plain" onClick={restore}>Restore field</button>
   </div>;
-  return <div className="field-card">
+  return <div className={`field-card${highlighted ? " affected-field" : ""}`}>
     {(values.length > 1 || original?.label) && <div className="field-heading">
       <strong>{name}</strong>{original?.label && <span className="badge">{original.label}</span>}
     </div>}

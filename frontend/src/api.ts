@@ -1,7 +1,17 @@
-export type Setup = {name: string; source: string; destination: string; intent: "cleanup" | "migration"};
+export type Setup = {name: string; source: string; destination: string; intent: "cleanup" | "migration" | "combined"};
 export type Saved = {id: string; filename: string; imported_at: string; contacts: number; setup: Setup | null};
 export type Issue = {code: string; line: number; blocking: boolean};
-export type Active = Saved & {name: string; basis: string; backup_name: string; issues: Issue[]};
+export type ReviewCounts = {pending: number; accepted: number; rejected: number; skipped: number; categories: Record<string, number>};
+export type Active = Saved & {name: string; basis: string; backup_name: string; issues: Issue[];
+  epoch: number; modified: boolean; undoAvailable: boolean; migrationOnly: boolean; review: ReviewCounts};
+export type Decision = "accepted" | "rejected" | "skipped";
+export type ReviewRow = {id: string; contact: string; contactName: string; revision: number; rule: string;
+  category: string; reason: string; confidence: string; mode: "A" | "P" | "M"; blockedBy: string[];
+  choices: string[]; eligible: boolean; status: "pending" | Decision;
+  fields: {name: string; index: number; value: string}[];
+  changes: {field: {name: string; index: number | null}; before: string | null; after: string | null;
+    parameters: [string, string][] | null}[]};
+export type ReviewPage = {rows: ReviewRow[]; total: number; pageSize: number; rules: string[]; categories: string[]; counts: ReviewCounts};
 export type Home = {active: Active | null; sessions: Saved[]};
 export type Contact = {id: string; name: string; organization: string; phone: string; email: string; kind: string};
 export type List = {contacts: Contact[]; total: number; page: number; pageSize: number};
@@ -10,9 +20,9 @@ export type Field = {
   editable: boolean; parameters: [string, string][]; original: string | null;
   truncated: boolean; binaryBytes: number | null;
 };
-export type Detail = {id: string; version: string; basis: string; fields: Field[]; omittedFields: number};
+export type Detail = {id: string; revision: number; version: string; basis: string; fields: Field[]; omittedFields: number};
 export type Edit = {key: string; index: number | null; name: string; parts: string[] | null; label: string | null};
-export type Draft = {edits: Edit[]; staged: boolean; warnings: {edit: number; rule: string; message: string}[]};
+export type Draft = {revision?: number; token?: string; edits: Edit[]; staged: boolean; warnings: {edit: number; rule: string; message: string}[]};
 
 export const providers: Record<string, string> = {
   generic: "Generic vCard", icloud: "Apple Contacts / iCloud", google: "Google Contacts",
@@ -61,6 +71,11 @@ async function request(path: string, data?: object, signal?: AbortSignal) {
   return response;
 }
 
+function draftPayload(session: string, contact: Detail, edits: Edit[]) {
+  return {session, contact: contact.id, basis: contact.basis, revision: contact.revision,
+    edits: edits.map(({index, name, parts, label}) => ({index, name, parts, label}))};
+}
+
 export const api = {
   async connect() {
     const status: {csrf: string; vault: boolean} = await (await request("/api/status")).json();
@@ -77,11 +92,23 @@ export const api = {
   async detail(session: string, id: string, signal: AbortSignal): Promise<Detail> {
     return (await request("/api/contact?" + new URLSearchParams({session, id}), undefined, signal)).json();
   },
-  async stage(session: string, contact: Detail, edits: Edit[]): Promise<{state: "staged"; warnings: Draft["warnings"]}> {
-    return (await request("/api/contact/validate", {
-      session, contact: contact.id, basis: contact.basis,
-      edits: edits.map(({index, name, parts, label}) => ({index, name, parts, label})),
+  async stage(session: string, contact: Detail, edits: Edit[]): Promise<{state: "staged"; token?: string; warnings: Draft["warnings"]}> {
+    return (await request("/api/contact/validate", draftPayload(session, contact, edits))).json();
+  },
+  async save(session: string, contact: Detail, draft: Draft): Promise<Active> {
+    return (await request("/api/contact/save", {...draftPayload(session, contact, draft.edits), token: draft.token})).json();
+  },
+  async review(query: Record<string, string>, signal: AbortSignal): Promise<ReviewPage> {
+    return (await request("/api/review?" + new URLSearchParams(query), undefined, signal)).json();
+  },
+  async decide(active: Active, rows: ReviewRow[], status: Decision, choice?: string): Promise<Active> {
+    return (await request("/api/review/decide", {
+      session: active.id, basis: active.basis, epoch: active.epoch, choice, status,
+      ids: rows.map(row => row.id), revisions: Object.fromEntries(rows.map(row => [row.contact, row.revision])),
     })).json();
+  },
+  async undo(active: Active): Promise<Active> {
+    return (await request("/api/session/undo", {session: active.id, basis: active.basis, epoch: active.epoch})).json();
   },
   async backup(active: Active) {
     const response = await request("/api/session/backup?" + new URLSearchParams({session: active.id}));

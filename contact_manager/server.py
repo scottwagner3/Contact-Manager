@@ -124,7 +124,9 @@ class LocalHandler(BaseHTTPRequestHandler):
             self._json({"error": "Start Contact Manager with an unlocked vault to work with contacts."}, 503)
             return
         lock = self.server.workspace_lock
-        if not lock.acquire(blocking=False):
+        # A response can reach the browser just before the preceding handler
+        # exits. Let follow-up requests pass that short handoff.
+        if not lock.acquire(timeout=1):
             self._json({"error": "The workspace is busy. Wait for the current operation to finish and try again."}, 409)
             return
         try:
@@ -186,15 +188,14 @@ class LocalHandler(BaseHTTPRequestHandler):
             if self.path == "/api/import":
                 self._import(workspace)
                 return
-            if self.path in {"/api/session/open", "/api/session/close", "/api/contact/validate"}:
-                data = self._object(self._body("application/json", MAX_JSON_BYTES))
-                if self.path == "/api/session/open":
-                    result = workspace.open(data.get("session"))
-                elif self.path == "/api/session/close":
-                    result = workspace.close(data.get("session"))
-                else:
-                    result = workspace.validate_draft(data)
-                self._json(result)
+            handlers = {
+                "/api/session/open": lambda payload: workspace.open(payload.get("session")),
+                "/api/session/close": lambda payload: workspace.close(payload.get("session")),
+                "/api/contact/validate": workspace.validate_draft, "/api/contact/save": workspace.save_draft,
+                "/api/review/decide": workspace.decide, "/api/session/undo": workspace.undo,
+            }
+            if handler := handlers.get(self.path):
+                self._json(handler(self._object(self._body("application/json", MAX_JSON_BYTES))))
                 return
             self.send_error(404)
             return
@@ -203,7 +204,7 @@ class LocalHandler(BaseHTTPRequestHandler):
         if url.path == "/api/workspace" and not url.query:
             self._json(workspace.home())
             return
-        if url.path not in {"/api/contacts", "/api/contact", "/api/session/backup"}:
+        if url.path not in {"/api/contacts", "/api/contact", "/api/session/backup", "/api/review"}:
             self.send_error(404)
             return
         try:
@@ -216,6 +217,8 @@ class LocalHandler(BaseHTTPRequestHandler):
         active = workspace.require_active(args.pop("session", None))
         if url.path == "/api/contacts":
             self._json(active.browse(args))
+        elif url.path == "/api/review":
+            self._json(workspace.review_page(active, args))
         elif url.path == "/api/contact":
             self._json(active.detail(args.get("id", "")))
         else:
