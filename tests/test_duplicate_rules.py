@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from contact_manager import duplicate_rules, merge_planning, repeated_fields
 from contact_manager.cleanup import Change, CleanupError, Engine, Field, Mode, Rule
@@ -76,6 +77,8 @@ class DuplicateDetectionTests(unittest.TestCase):
         self.assert_match(first, second, "R088", Mode.MANUAL)
         corroborated = parsed("Vale;Morgan;;;", "Morgan Vale", cell, "EMAIL:synthetic@example.invalid", "BDAY:2000-02-29")
         self.assert_match(first, corroborated, "R088")
+        private = parsed("North;Avery;;;", "Avery North", "TEL;TYPE=Private:+1 306 555 0123")
+        self.assert_match(private, parsed("North;Avery;;;", "Avery North", cell), "R093", Mode.MANUAL)
 
     def test_business_branches_preserve_distinct_locations_and_person_records(self):
         phone = "TEL:+1 306 555 0123"
@@ -165,6 +168,16 @@ class MergePlanningTests(unittest.TestCase):
         self.assertTrue(by_rule["R097"].requires_resolution)
         self.assertEqual([ref.contact for ref in by_rule["R097"].alternatives], ["b", "b"])
 
+    def test_compatible_repeated_fields_keep_unique_and_shared_occurrences(self):
+        name = ("North;Avery;;;", "Avery North")
+        shared = "EMAIL;TYPE=WORK:synthetic@example.invalid"
+        a = parsed(*name, shared)
+        b = parsed(*name, shared, "EMAIL;TYPE=HOME:other@example.invalid")
+        plan, = merge_planning.analyze({"a": a, "b": b}).pairs
+        self.assertEqual(plan.conflicts, ())
+        emails = [item for item in plan.retained if item.sources[0].field.name == "EMAIL"]
+        self.assertEqual([len(item.sources) for item in emails], [2, 1])
+
     def test_exact_group_duplicates_keep_all_provenance_and_original_order(self):
         a = parsed("North;Avery;;;", "Avery North", "item1.EMAIL:synthetic@example.invalid",
                    "X-SYNTHETIC:Keep Place", "item1.X-ABLABEL:Private")
@@ -215,6 +228,25 @@ class MergePlanningTests(unittest.TestCase):
         preview = next(p for p in analysis.pairs if p.match.contacts == ("a", "b"))
         self.assertIn("R103", preview.match.rules)
         self.assertIsNone(merge_planning.revalidate(preview, {"a": a, "c": c}))
+
+    def test_session_budgets_report_omitted_pairs_and_previews(self):
+        cards = {}
+        for pair in ("North", "South", "West"):
+            for side in ("a", "b"):
+                cards[f"{pair}-{side}"] = parsed(f"{pair};Avery;;;", f"Avery {pair}",
+                                                  f"EMAIL:{pair}@example.invalid", f"NOTE:Synthetic {side}")
+        with patch.object(duplicate_rules, "MAX_COMPARED_PAIRS", 1):
+            result = merge_planning.analyze(cards)
+        self.assertEqual(result.compared_pairs, 1)
+        self.assertEqual([item.match.contacts for item in result.pairs], [("North-a", "North-b")])
+        self.assertEqual([notice.contact for notice in result.notices],
+                         ["South-a", "South-b", "West-a", "West-b"])
+        with patch.object(merge_planning, "MAX_PREVIEW_PROPERTIES", 10):
+            preview = merge_planning.analyze(cards)
+        self.assertEqual(preview.compared_pairs, 3)
+        self.assertEqual([item.match.contacts for item in preview.pairs], [("North-a", "North-b")])
+        self.assertEqual([notice.contact for notice in preview.notices],
+                         ["South-a", "South-b", "West-a", "West-b"])
 
     def test_distinct_dial_extensions_are_never_direct_evidence(self):
         first = parsed("North;Avery;;;", "Avery North", "TEL;TYPE=CELL:+1 306 555 0123 x123")

@@ -10,12 +10,13 @@ from itertools import combinations
 
 from . import email_rules, name_rules, organization_rules, phone_rules, remaining_rules
 from .cleanup import Mode
-from .contact_fields import entries, split_value, unescape
+from .contact_fields import _BARE_LABELS, entries, split_value, unescape
 from .vcf import Card
 
 # Large shared switchboards, common names and repeated records do not expand
 # into all possible pairs. Mark them for manual review instead.
 MAX_BUCKET = 24
+MAX_COMPARED_PAIRS = 100_000
 _ROLE_ACCOUNTS = {"admin", "billing", "contact", "enquiries", "hello", "info", "office",
                   "reception", "sales", "service", "support", "team"}
 
@@ -126,7 +127,7 @@ def _phone_types(entry, linked):
         labels.update(linked.get(entry.prop.group, ()))
     # Uncertain metadata may identify a shared number. Retain explicit HOME
     # evidence even on grouped properties, but do not rely on their mobile type.
-    if not entry.plain:
+    if not entry.plain or labels - _BARE_LABELS:
         return (labels & {"home", "residential"}) | {"unknown"}
     return labels
 
@@ -271,8 +272,16 @@ def detect(cards: Mapping[str, Card]) -> Detection:
                 if len(neighbors[a]) >= MAX_BUCKET:
                     overloaded.add(a)
     crowded.update(overloaded)
-    pairs = sorted((left, right) for left, adjacent in neighbors.items() if left not in overloaded
-                   for right in adjacent if left < right and right not in overloaded)
+    pairs = []
+    # Bound total report size for many independent, nearly full buckets too.
+    for left in sorted(neighbors.keys() - overloaded):
+        for right in sorted(neighbors[left] - overloaded):
+            if left >= right:
+                continue
+            if len(pairs) >= MAX_COMPARED_PAIRS:
+                crowded.update((left, right))
+            else:
+                pairs.append((left, right))
     matches = []
     for left, right in pairs:
         a, b = profiles[left], profiles[right]

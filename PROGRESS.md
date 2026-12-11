@@ -195,17 +195,28 @@ The resulting proposals are snapshots of original inputs, including exact metada
 
 ### Checkpoint 3: validation and scale baseline
 
-The combined synthetic regressions cover identical and probable duplicates, unsafe transitive chains, household and business boundaries, varied input metadata, conflicts, and stale findings. The standalone scan still checks quarantine and original backup integrity. The final local Linux run covered all 118 Python tests, with 117 passes and the expected platform-native credential-store skip. No dependencies or lockfiles changed. GitHub CI tracks the complete Linux, Windows and macOS Intel matrix for the review branch.
+The combined synthetic regressions cover identical and probable duplicates, unsafe transitive chains, household and business boundaries, varied input metadata, conflicts, and stale findings. The standalone scan still checks quarantine and original backup integrity. The final local Linux run covered all 120 Python tests, with 119 passes and the expected platform-native credential-store skip. No dependencies or lockfiles changed. GitHub CI tracks the complete Linux, Windows and macOS Intel matrix for the review branch.
 
-`python -m tools.benchmark_duplicates` measures detection and preview after parsing; elapsed times include Python allocation tracing. The memory values are peak Python allocations during analysis and exclude the parsed fixture. Sparse input has one directly evidenced pair per ten contacts. Crowded input puts all records on the same name and email key. These measurements are a baseline for the synthetic shapes, including their candidate-count bounds.
+`python -m tools.benchmark_duplicates` measures detection and preview after parsing; elapsed times include Python allocation tracing. The memory values are peak Python allocations during analysis and exclude the parsed fixture. Sparse input has one directly evidenced pair per ten contacts. Crowded input puts all records on the same name and email key. Packed input uses independent groups of 24 with shared name and email evidence. These measurements are a baseline for the synthetic shapes, including their candidate-count bounds.
 
 | Contacts | Sparse seconds | Sparse MiB | Compared pairs | Crowded seconds | Crowded MiB | Compared pairs |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10 | 0.003 | 0.02 | 1 | 0.019 | 0.10 | 45 |
-| 100 | 0.024 | 0.21 | 10 | 0.016 | 0.17 | 0 |
-| 500 | 0.118 | 1.04 | 50 | 0.081 | 0.82 | 0 |
-| 2,500 | 0.586 | 4.95 | 250 | 0.465 | 4.09 | 0 |
-| 10,000 | 2.588 | 20.07 | 1,000 | 1.867 | 16.78 | 0 |
-| 50,000 | 12.930 | 99.96 | 5,000 | 10.376 | 85.00 | 0 |
+| 10 | 0.003 | 0.02 | 1 | 0.020 | 0.10 | 45 |
+| 100 | 0.024 | 0.21 | 10 | 0.017 | 0.17 | 0 |
+| 500 | 0.118 | 1.04 | 50 | 0.080 | 0.82 | 0 |
+| 2,500 | 0.608 | 4.95 | 250 | 0.422 | 4.09 | 0 |
+| 10,000 | 2.617 | 20.07 | 1,000 | 1.853 | 16.78 | 0 |
+| 50,000 | 13.508 | 99.96 | 5,000 | 9.665 | 85.00 | 0 |
+
+| Packed contacts | Seconds | Peak Python MiB | Compared pairs | Previews | Review notices |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 0.022 | 0.12 | 45 | 45 | 0 |
+| 100 | 0.515 | 2.63 | 1,110 | 1,110 | 0 |
+| 500 | 2.690 | 13.46 | 5,710 | 5,710 | 0 |
+| 2,500 | 12.938 | 61.34 | 28,710 | 25,000 | 332 |
+| 10,000 | 21.303 | 96.05 | 100,000 | 25,000 | 7,832 |
+| 50,000 | 32.615 | 218.80 | 100,000 | 25,000 | 47,832 |
+
+The final hardening checkpoint caps each analysis at 100,000 pair comparisons and 200,000 input-property references across its previews. Omitted comparisons or previews are explicitly flagged for manual review. A custom telephone label with uncertain meaning requires independent corroboration. Compatible repeated properties, such as an extra email alongside an identical one, retain their unique and shared occurrences without a conflict.
 
 The crowded 50,000-contact case emitted 50,000 value-free review notices. Groups above 24 contacts and contacts reaching 24 candidate partners use bounded review. Real-world latency, large-photo workloads and provider behavior still need validation. The CLI accepts stricter modes for matching rules. Mandatory preview conflict and UID safeguards remain active regardless of matching preferences.

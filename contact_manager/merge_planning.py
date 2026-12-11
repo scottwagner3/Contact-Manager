@@ -10,6 +10,8 @@ from .contact_fields import split_value
 from .duplicate_rules import Match, detect, normalized, signature
 from .vcf import Card
 
+MAX_PREVIEW_PROPERTIES = 200_000
+
 MATCH_MODES = {
     "R084": Mode.AUTOMATIC, "R085": Mode.APPROVAL, "R086": Mode.APPROVAL, "R087": Mode.MANUAL,
     "R088": Mode.APPROVAL, "R089": Mode.MANUAL, "R090": Mode.APPROVAL, "R091": Mode.APPROVAL,
@@ -146,9 +148,20 @@ def _property_conflicts(left, right, a, b):
         elif name in _CONTACT_CONFLICTS and values_a != values_b:
             rule, reason, choices = _CONTACT_CONFLICTS[name]
             yield Conflict(rule, reason, refs, choices, name not in {"NOTE", "TEL"})
-        elif name not in _REPEATABLE or values_a & values_b:
+        elif name not in _REPEATABLE or _different_metadata(props_a, props_b, values_a & values_b):
             yield Conflict("R104", "Review different values, labels, parameters or unsupported metadata on a shared property.",
                            refs, ("review-property-alternatives",), True)
+
+
+def _different_metadata(a, b, shared_values):
+    def metadata(properties):
+        result = defaultdict(set)
+        for prop in properties:
+            if prop.value in shared_values:
+                result[prop.value].add((prop.group, prop.parameters))
+        return result
+
+    return bool(shared_values and metadata(a) != metadata(b))
 
 
 def _organization_spelling(rows_a, rows_b):
@@ -204,12 +217,19 @@ def analyze(cards: Mapping[str, Card], *, overrides: Mapping[str, Mode] | None =
             neighbors[right].add(left)
     crowded = set(detection.crowded)
     plans = []
+    preview_properties = 0
+    preview_overflow = set()
     for match in matches:
         if match.mode == Mode.MANUAL:
             plans.append(PairPlan(match))
             continue
         left, right = match.contacts
         a, b = cards[left], cards[right]
+        property_count = len(a.properties) + len(b.properties)
+        if preview_properties + property_count > MAX_PREVIEW_PROPERTIES:
+            preview_overflow.update(match.contacts)
+            continue
+        preview_properties += property_count
         alternatives = sorted((neighbors[left] | neighbors[right]) - {left, right})
         next_pair = bool(alternatives or left in crowded or right in crowded)
         retained, conflicts = _preview(left, right, a, b)
@@ -232,8 +252,8 @@ def analyze(cards: Mapping[str, Card], *, overrides: Mapping[str, Mode] | None =
             plans.append(PairPlan(match, retained, tuple(conflicts), next_pair, key))
     notices = tuple(
         [
-            Notice(identifier, "R103", "Shared keys or many candidate pairs exceed the comparison limit. Review contacts individually.")
-            for identifier in detection.crowded
+            Notice(identifier, "R103", "Shared keys or numerous candidates exceed the comparison or preview limit. Review contacts individually.")
+            for identifier in sorted(crowded | preview_overflow)
         ] + [
             Notice(identifier, "R143", "A provider UID is shared. Keep internal IDs separate and review references before changing it.")
             for identifier in detection.identifier_collisions
