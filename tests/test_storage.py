@@ -65,6 +65,13 @@ class VaultTests(unittest.TestCase):
             self.vault.export(snapshot.id, selected=())
         self.assertEqual(self.vault.export(snapshot.id, selected=None).payload, data)
 
+    def test_export_rejects_the_same_contact_with_alternate_uuid_spellings(self):
+        snapshot = self.import_data(card(b"X-SYNTHETIC:one"))
+        contact = snapshot.records[0].id
+        with self.assertRaisesRegex(storage.StorageError, "each contact only once"):
+            self.vault.export(snapshot.id, selected=(contact, "{" + contact + "}"))
+        self.assertEqual(self.vault.export(snapshot.id, selected=(contact,)).contact_ids, (contact,))
+
     def test_cli_requires_a_single_explicit_export_scope(self):
         a, b = card(b"X-SYNTHETIC:one"), card(b"X-SYNTHETIC:two")
         snapshot = self.import_data(a + b)

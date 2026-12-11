@@ -469,6 +469,8 @@ class Vault:
                 records = snapshot.records
             else:
                 wanted = {_session_id(value) for value in selected}
+                if len(wanted) != len(selected):
+                    raise StorageError("Select each contact only once.")
                 records = tuple(record for record in snapshot.records if record.id in wanted)
                 if len(records) != len(wanted):
                     raise StorageError("The selection contains contacts outside this import or absent from the active working records.")

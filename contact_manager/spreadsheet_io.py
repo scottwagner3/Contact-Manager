@@ -28,7 +28,8 @@ _COORD = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,5})")
 _XSTRING = re.compile(r"_x([0-9a-fA-F]{4})_")
 # Only local cell arithmetic and simple aggregates may contribute cached text. No links, DDE,
 # named ranges, arrays, shared formulas, volatile functions or functions with side effects.
-_FORMULA = re.compile(r'(?:[0-9.+*/^%()&,: \t-]|\$?[A-Z]{1,3}\$?[1-9][0-9]{0,5}|SUM|MIN|MAX|AVERAGE|CONCAT|"[^"\r\n]*")+')
+# Consume tokens without backtracking into earlier references on an invalid suffix.
+_FORMULA = re.compile(r'(?:[0-9.+*/^%()&,: \t-]|\$?[A-Z]{1,3}\$?[1-9][0-9]{0,5}|SUM|MIN|MAX|AVERAGE|CONCAT|"[^"\r\n]*")++')
 
 
 @dataclass(frozen=True, slots=True)

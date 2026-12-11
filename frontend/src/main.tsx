@@ -257,7 +257,7 @@ function App() {
         </label>
       </div>
     </aside>
-    <main id="main" className="workspace">
+    <main id="main" className="workspace" tabIndex={-1}>
       <header className="topbar">
         <span className="status-dot"><i aria-hidden="true"/>Encrypted vault</span>
         {active && <span className="top-session">{active.name}</span>}

@@ -4,9 +4,14 @@ import json
 import threading
 import unittest
 from contextlib import closing
+from email.message import Message
 from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+from unittest.mock import Mock, patch
 
-from contact_manager.server import FRONTEND, LocalServer
+from contact_manager import server
+from contact_manager.server import FRONTEND, LocalHandler, LocalServer
+from contact_manager.workspace import WorkspaceError
 
 
 class ServerTests(unittest.TestCase):
@@ -98,3 +103,43 @@ class ServerTests(unittest.TestCase):
         for path in ("/assets/../index.html", "/assets/%2e%2e/index.html", "/index.html"):
             with self.subTest(path=path):
                 self.assertEqual(self.request(path)[0], 404)
+
+
+class RequestLimitsTests(unittest.TestCase):
+    def test_server_does_not_allocate_a_worker_at_capacity(self):
+        with patch.object(server, "MAX_CONNECTIONS", 1), LocalServer(0, FRONTEND) as app:
+            with patch.object(ThreadingHTTPServer, "process_request") as start, patch.object(app, "shutdown_request") as close:
+                first, excess = Mock(), Mock()
+                app.process_request(first, None)
+                app.process_request(excess, None)
+                start.assert_called_once_with(first, None)
+                close.assert_called_once_with(excess)
+                with patch.object(ThreadingHTTPServer, "process_request_thread"):
+                    app.process_request_thread(first, None)
+                app.process_request(excess, None)
+                self.assertEqual(start.call_count, 2)
+
+    def test_upload_total_deadline_does_not_reset_on_partial_read(self):
+        handler = object.__new__(LocalHandler)
+        handler.headers = Message()
+        handler.headers["Content-Type"] = "application/octet-stream"
+        handler.headers["Content-Length"] = "2"
+        handler.connection = Mock()
+        handler.connection.gettimeout.return_value = 5
+        handler.rfile = Mock()
+        handler.rfile.read1.side_effect = [b"a", b"b"]
+        with patch.object(server, "monotonic", side_effect=(100, 101, 131)):
+            with self.assertRaisesRegex(WorkspaceError, "upload timed out") as error:
+                handler._body("application/octet-stream", 2)
+        self.assertEqual(error.exception.status, 408)
+        handler.rfile.read1.assert_called_once_with(2)
+        handler.connection.settimeout.assert_called_with(5)
+
+    def test_ambiguous_json_is_rejected_before_dispatch(self):
+        bad = (b'{"confirmed":false,"confirmed":true}', b'{"options":{"exclude":false,"exclude":true}}',
+               b'{"epoch":NaN}', b'{"epoch":Infinity}')
+        for payload in bad:
+            with self.subTest(payload=payload), self.assertRaisesRegex(WorkspaceError, "malformed"):
+                LocalHandler._object(payload)
+        self.assertEqual(LocalHandler._object(b'{"options":{"exclude":false},"epoch":1}'),
+                         {"options": {"exclude": False}, "epoch": 1})
