@@ -45,7 +45,7 @@ Phone findings default to international display, such as `+1 306 555 0123`. Choo
 
 Postal findings abbreviate regions, street suffixes and directions by default. Set `--region-style full` or `--street-style full` to expand the supported abbreviations. Email and postal checks validate supported syntax offline. They cannot establish delivery, ownership, geography, or a missing postal code.
 
-Duplicate review uses original, verified records. Pair reports have an `other_contact` ID. A proposed pair lists retained property references, both sources when an occurrence is shared, and alternatives requiring resolution. Ambiguous pairs and crowded match keys go to manual review. Findings with `blocked_by` need review and a fresh scan before any later composition. Pair previews and single-contact findings are read-only, and the default report omits field values.
+Duplicate review uses the verified working records. Pair reports have an `other_contact` ID. A proposed pair lists retained property references, both sources when an occurrence is shared, and alternatives requiring resolution. Ambiguous pairs and crowded match keys go to manual review. Findings with `blocked_by` need review and a fresh scan before any later composition. Pair previews and single-contact findings are read-only, and the default report omits field values.
 
 ### Recover access
 
@@ -69,7 +69,11 @@ The contact list searches supported fields and lets you change sorting, filters 
 
 Use **Cleanup review** to filter findings by contact, category, rule or decision. Eligible approvals apply one proposal per contact. Bulk approval covers eligible proposals without a separate decision. Open the contact editor to resolve overlaps or unsupported choices. Reject and skip decisions belong to the session. **Undo last action** reverses the most recent active review or manual change as a transaction.
 
-The original backup remains downloadable after editing. Full and selected VCF export are blocked while any working contact differs from the verified original. Undo that restores the original enables the existing independently verified unmodified export again. Independent validation of edited exports is planned for Milestone 4C.
+Use **Duplicates** to compare two directly corroborated contacts and their resulting properties. Select a survivor, resolve field conflicts and explicitly approve the pair. Unique data is retained by default. Unresolved provider identifiers, linked groups and compatibility conflicts can block a merge. Candidates are recomputed from the saved records, with additional direct evidence required when a surviving contact already has merge sources.
+
+Use **Change history** to search and filter changesets, inspect before-and-after records and undo the latest action. **Restore original contact** resets an independent contact. A contact in an active merge requires sequential undo or a confirmed full-session restore so the merged data and identities are handled together. A full restore is also recorded and can be undone.
+
+Use **Export vCard** to choose all active contacts or a nonempty selection. The app independently reimports the proposed bytes and compares the intended working records, including values, metadata, custom properties and attachments. Unsupported legacy syntax or any failed comparison blocks the download. **Download original** always recovers the separately verified backup bytes; an edited export contains saved changes and excludes retired merge sources.
 
 ## Run the tests
 

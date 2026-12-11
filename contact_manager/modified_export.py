@@ -42,14 +42,19 @@ def _line(prop: vcf.Property) -> bytes:
     logical = head + params + b":" + prop.value
     # New text is UTF-8. Fold on a code point boundary. Referenced legacy
     # and attachment properties use their original lines and folding.
+    try:
+        logical.decode("utf-8")
+    except UnicodeDecodeError:
+        raise vcf.VcfError("export-edited-property-encoding") from None
     pieces = []
-    while len(logical) > 75:
-        offset = 75
-        while logical[offset] & 0xC0 == 0x80:
-            offset -= 1
-        pieces.append(logical[:offset])
-        logical = b" " + logical[offset:]
-    return b"\r\n".join((*pieces, logical, b""))
+    start, width = 0, 75
+    while len(logical) - start > width:
+        end = start + width
+        while logical[end] & 0xC0 == 0x80:
+            end -= 1
+        pieces.append(logical[start:end])
+        start, width = end, 74
+    return b"\r\n ".join((*pieces, logical[start:])) + b"\r\n"
 
 
 def render(data: bytes, originals: tuple[Record, ...], records: tuple[Record, ...]) -> bytes:

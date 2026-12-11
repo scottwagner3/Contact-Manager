@@ -316,7 +316,10 @@ class Vault:
             if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'import_setup'").fetchone():
                 setups = {identifier: ImportSetup(*fields) for identifier, *fields in connection.execute(
                     "SELECT session_id, name, source, destination, intent FROM import_setup")}
-            return tuple(SavedSession(identifier, filename, timestamp, count, setups.get(identifier))
+            retired = {}
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'session_merges'").fetchone():
+                retired = dict(connection.execute("SELECT session_id, count(*) FROM session_merges GROUP BY session_id"))
+            return tuple(SavedSession(identifier, filename, timestamp, count - retired.get(identifier, 0), setups.get(identifier))
                          for identifier, filename, timestamp, count in connection.execute(
                              """SELECT id, filename, imported_at,
                              (SELECT count(*) FROM records WHERE session_id = imports.id)

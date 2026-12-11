@@ -248,3 +248,16 @@ tbody tr:hover, tbody .selected { background: var(--hover); }
 @media (max-width: 620px) {
   .review-filters, .review-numbers { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
+
+.session-tools-actions { margin: 0 0 .75rem; }
+.session-tool-detail { display: grid; gap: .85rem; margin-top: 1rem; border-top: 1px solid var(--line); padding-top: 1rem; }
+.session-tool-detail > .primary { justify-self: start; }
+.property-list { margin: .35rem 0; display: grid; gap: .45rem; }
+.property-list > div { border-bottom: 1px solid var(--line); padding: .2rem 0; min-width: 0; }
+.property-list dt { font-weight: 650; font-size: .8rem; }
+.property-list dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.comparison-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; }
+.comparison-grid > * { min-width: 0; }
+.status-line { margin-top: .75rem; }
+.import-panel .notice span { overflow-wrap: anywhere; }
+@media (max-width: 620px) { .comparison-grid { grid-template-columns: minmax(0, 1fr); } }

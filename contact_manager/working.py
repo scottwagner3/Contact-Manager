@@ -42,12 +42,6 @@ def _merges(conn, session: str) -> dict[str, str]:
     return dict(conn.execute("SELECT source, survivor FROM session_merges WHERE session_id = ?", (session,)))
 
 
-def has_edits(conn, session: str) -> bool:
-    return bool(_merges(conn, session)) or _installed(conn) and bool(conn.execute(
-        "SELECT 1 FROM working_cards WHERE session_id = ? AND patch IS NOT NULL LIMIT 1", (session,)
-    ).fetchone())
-
-
 def _json(value) -> str:
     return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
 

@@ -38,7 +38,7 @@ with TemporaryDirectory(prefix="contact-manager-browser-") as directory:
             pass
 `;
 
-test("import, review, save, reopen and undo in Chromium", {timeout: 45000}, async () => {
+test("review, merge, restore and export synthetic contacts in Chromium", {timeout: 60000}, async () => {
   const server = spawn(process.env.CONTACT_MANAGER_PYTHON || "python", ["-c", serverCode], {stdio: ["ignore", "pipe", "inherit"]});
   const lines = createInterface({input: server.stdout});
   let browser;
@@ -145,6 +145,71 @@ test("import, review, save, reopen and undo in Chromium", {timeout: 45000}, asyn
     await page.setViewportSize({width: 390, height: 844});
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.screenshot({path: process.env.CONTACT_MANAGER_SCREENSHOT || undefined});
+    const mergedFixture = Buffer.from([
+      "BEGIN:VCARD", "VERSION:3.0", "N:North;Avery;;;", "FN:Avery North",
+      "EMAIL:avery@example.invalid", "BDAY:2000-02-28", "NOTE:Original private synthetic note",
+      "END:VCARD", "BEGIN:VCARD", "VERSION:3.0", "N:North;Avery;;;", "FN:Avery North",
+      "EMAIL:avery@example.invalid", "BDAY:--0229", "item1.X-SAMPLE:Protected synthetic source",
+      "END:VCARD", "BEGIN:VCARD", "VERSION:3.0", "N:Vale;Taylor;;;", "FN:Taylor Vale",
+      "EMAIL:taylor@example.invalid", "END:VCARD", "",
+    ].join("\r\n"));
+    await page.setViewportSize({width: 1360, height: 900});
+    await page.getByRole("button", {name: "Dashboard"}).click();
+    await page.getByRole("button", {name: "Close session", exact: true}).click();
+    await page.getByRole("button", {name: "New import"}).click();
+    await page.getByRole("button", {name: "Continue to file"}).click();
+    await page.getByLabel("vCard file").setInputFiles({name: "merge-fixture.vcf", mimeType: "text/vcard", buffer: mergedFixture});
+    await page.getByRole("button", {name: "Review import"}).click();
+    await page.getByRole("button", {name: "Import and verify"}).click();
+    await page.getByText("Import finished. The original backup was verified.").waitFor();
+    await page.getByRole("button", {name: "Duplicates", exact: true}).click();
+    await page.getByRole("button", {name: "Preview merge"}).click();
+    const approveMerge = page.getByRole("button", {name: "Approve merge"});
+    await approveMerge.waitFor();
+    assert.equal(await approveMerge.isDisabled(), true);
+    const resolution = page.getByLabel("Resolution 1", {exact: true});
+    const keep = await resolution.locator("option").filter({hasText: "--0229"}).getAttribute("value");
+    await resolution.selectOption(keep);
+    page.once("dialog", dialog => dialog.accept());
+    await approveMerge.click();
+    await page.getByText("Contacts merged. Duplicate candidates were recomputed.").waitFor();
+    await page.getByRole("heading", {name: "No duplicate pairs"}).waitFor();
+
+    await page.getByRole("button", {name: "Change history", exact: true}).click();
+    await page.getByLabel("Action type").selectOption("merge");
+    await page.getByLabel("Search history").fill("Protected synthetic source");
+    await page.getByRole("button", {name: /View changeset/}).click();
+    const changeset = page.getByRole("region", {name: "Changeset details"});
+    await changeset.getByText("Before", {exact: true}).first().waitFor();
+    await changeset.getByText("After", {exact: true}).first().waitFor();
+
+    await page.getByRole("button", {name: "Export vCard", exact: true}).click();
+    await page.getByLabel("Export scope").selectOption("selected");
+    await page.getByLabel("Search export contacts").fill("Avery");
+    await page.getByRole("checkbox", {name: "Avery North"}).check();
+    const selectedDownload = page.waitForEvent("download");
+    await page.getByRole("button", {name: "Verify and download"}).click();
+    const one = await readFile(await (await selectedDownload).path(), "utf8");
+    assert.equal((one.match(/BEGIN:VCARD/g) ?? []).length, 1);
+    assert.match(one, /BDAY:--0229/);
+    assert.match(one, /item1\.X-SAMPLE:Protected synthetic source/);
+    assert.match(one, /NOTE:Original private synthetic note/);
+    await page.getByText(/Verified and downloaded 1 contact/).waitFor();
+    await page.getByLabel("Export scope").selectOption("all");
+    const fullDownload = page.waitForEvent("download");
+    await page.getByRole("button", {name: "Verify and download"}).click();
+    const all = await readFile(await (await fullDownload).path(), "utf8");
+    assert.equal((all.match(/BEGIN:VCARD/g) ?? []).length, 2);
+    await page.getByText(/Verified and downloaded 2 contacts/).waitFor();
+
+    await page.getByRole("button", {name: "Change history", exact: true}).click();
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", {name: "Restore entire session"}).click();
+    await page.getByText("The original session was restored.").waitFor();
+    await page.getByRole("button", {name: "Dashboard"}).click();
+    const preserved = page.waitForEvent("download");
+    await page.getByRole("button", {name: "Download original"}).click();
+    assert.deepEqual(await readFile(await (await preserved).path()), mergedFixture);
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
   } finally {

@@ -372,3 +372,86 @@ class WorkspaceHTTPTests(unittest.TestCase):
         self.assertEqual(restored["revision"], 2)
         self.assertTrue(restored["eligible"])
         self.assertEqual(self.get("/api/review", session=identifier, status="accepted")[1]["total"], 0)
+
+    def test_verified_merge_restore_history_and_selected_export_routes(self):
+        from unittest.mock import patch
+        from contact_manager import modified_export, vcf
+
+        data = vcard("North;Avery;;;", "Avery North", "EMAIL:avery@example.invalid", "BDAY:2000-02-28",
+                     "NOTE:Synthetic original note") + vcard(
+            "North;Avery;;;", "Avery North", "EMAIL:avery@example.invalid", "BDAY:--0229", "X-SAMPLE:Protected source")
+        code, active = self.upload(data)
+        self.assertEqual(code, 201)
+        session = active["id"]
+
+        def base(value):
+            return {"session": value["id"], "basis": value["basis"], "epoch": value["epoch"]}
+
+        for path in ("/api/merge/preview", "/api/merge/apply", "/api/session/restore", "/api/session/export"):
+            self.assertEqual(self.request("POST", path, {**self.mutation, "X-Contact-CSRF": "wrong"})[0], 403)
+        pair, = self.get("/api/duplicates", session=session)[1]["items"]
+        a, b = (row["id"] for row in pair["contacts"])
+        request = {**base(active), "fingerprint": pair["fingerprint"], "survivor": a, "selections": {}}
+        code, preview = self.post("/api/merge/preview", request)
+        self.assertEqual(code, 200, preview)
+        self.assertFalse(preview["ready"])
+        conflict, = preview["conflicts"]
+        request["selections"] = {conflict["id"]: next(str(i) for i in conflict["fields"]
+                                                      if preview["fields"][i]["value"] == "--0229")}
+        code, preview = self.post("/api/merge/preview", request)
+        self.assertEqual(code, 200, preview)
+        self.assertTrue(preview["ready"])
+        payload = {**request, "confirmed": True, "revisions": preview["revisions"]}
+        code, merged = self.post("/api/merge/apply", payload)
+        self.assertEqual(code, 200, merged)
+        self.assertEqual(merged["contacts"], 1)
+        self.assertEqual(self.post("/api/merge/apply", payload)[0], 409)
+        self.assertEqual(self.get("/api/duplicates", session=session)[1]["total"], 0)
+        self.assertEqual(self.get("/api/workspace")[1]["sessions"][0]["contacts"], 1)
+        event, = self.get("/api/history", session=session, kind="merge", search="Protected source")[1]["events"]
+        detail = self.get("/api/history/event", session=session, id=event["id"])[1]
+        self.assertEqual(detail["detail"]["survivor"], a)
+        self.assertEqual({row["contact"] for row in detail["contacts"]}, {a, b})
+
+        def export(selected):
+            details = {**base(merged), "scope": "selected", "selected": selected, "filename": "verified.vcf"}
+            return self.request("POST", "/api/session/export", {**self.mutation, "Content-Type": "application/json"},
+                                json.dumps(details).encode())
+
+        self.assertEqual(export([b])[0], 409)
+        code, headers, body = export([a])
+        self.assertEqual(code, 200, body)
+        self.assertEqual(headers["X-Contact-Count"], "1")
+        self.assertIn(b"BDAY:--0229", body)
+        self.assertIn(b"X-SAMPLE:Protected source", body)
+        with patch.object(modified_export, "verify", side_effect=vcf.VcfError("synthetic comparison error")):
+            code, failed_headers, failed_body = export([a])
+        self.assertEqual(code, 409)
+        self.assertNotIn("Content-Disposition", failed_headers)
+        self.assertNotIn(b"BEGIN:VCARD", failed_body)
+
+        restore = {**base(merged), "scope": "all"}
+        self.assertEqual(self.post("/api/session/restore", restore)[0], 400)
+        code, restored = self.post("/api/session/restore", {**restore, "confirmed": True})
+        self.assertEqual(code, 200, restored)
+        self.assertFalse(restored["modified"])
+        self.assertEqual(self.vault.export(session, selected=None).payload, data)
+        self.assertEqual(self.request("GET", f"/api/session/backup?session={session}", self.auth)[2], data)
+
+    def test_restore_original_contact_is_reversible_after_explicit_confirmation(self):
+        session, _ = self._review_fixture()
+        identifier = session["id"]
+        finding, = [item for item in self.get("/api/review", session=identifier, rule="R027")[1]["rows"]
+                    if item["contactName"] == "Avery North"]
+        code, edited = self._action(session, [finding], "accepted")
+        self.assertEqual(code, 200)
+        request = {"session": identifier, "basis": session["basis"], "epoch": edited["epoch"],
+                   "scope": "contact", "contact": finding["contact"], "confirmed": True}
+        code, restored = self.post("/api/session/restore", request)
+        self.assertEqual(code, 200, restored)
+        self.assertFalse(restored["modified"])
+        code, undone = self.post("/api/session/undo", {
+            "session": identifier, "basis": session["basis"], "epoch": restored["epoch"],
+        })
+        self.assertEqual(code, 200, undone)
+        self.assertTrue(undone["modified"])

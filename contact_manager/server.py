@@ -135,7 +135,9 @@ class LocalHandler(BaseHTTPRequestHandler):
             self._json({"error": str(error)}, error.status)
         except StorageError as error:
             self._json({"error": str(error)}, 409)
-        except (OSError, vcf.VcfError):
+        except vcf.VcfError:
+            self._json({"error": "Independent export verification failed. Review compatibility or download the verified original backup."}, 409)
+        except OSError:
             self._json({"error": "The local operation failed. Check disk space, permissions and the verified backup."}, 409)
         finally:
             lock.release()
