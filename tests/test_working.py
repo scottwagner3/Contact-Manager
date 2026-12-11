@@ -30,7 +30,7 @@ class WorkingTransactions(unittest.TestCase):
         return self.run_update(lambda state: working.Update(
             {self.a: changed(state.snapshot.records[0].card, text)}, {}, {self.a: revision}))
 
-    def test_edit_undo_and_export_gates_preserve_ids_originals_and_history(self):
+    def test_edit_export_and_undo_preserve_ids_originals_and_history(self):
         archive = self.vault._archive_path(self.original.id)
         encrypted_backup = archive.read_bytes()
         first = self.edit("Avery Example Revision", 0)
@@ -42,9 +42,10 @@ class WorkingTransactions(unittest.TestCase):
         reopened = storage.Vault(self.vault.directory, self.vault.key)
         self.assertEqual(working.read(reopened, self.original.id), second)
         self.assertNotIn(b"Avery Example Revision", self.vault.catalog.read_bytes())
-        for selection in (None, (self.b,)):
-            with self.assertRaisesRegex(storage.StorageError, "Modified export"):
-                reopened.export(self.original.id, selected=selection)
+        self.assertIn(b"FN:Avery Second Revision", reopened.export(self.original.id, selected=None).payload)
+        untouched = reopened.export(self.original.id, selected=(self.b,)).payload
+        card = self.original.records[1].card
+        self.assertEqual(untouched, self.payload[card.start:card.end])
         with self.assertRaisesRegex(storage.StorageError, "revision changed"):
             self.edit("Stale overwrite", 1)
         with self.assertRaisesRegex(storage.StorageError, "workspace changed"):

@@ -199,8 +199,9 @@ class WorkspaceHTTPTests(unittest.TestCase):
         self.assertEqual(edited["review"]["accepted"], 2)
         self.assertEqual(self._action(session, rows, "accepted")[0], 409)
         self.assertEqual(self.get("/api/review", session=identifier, rule="R027")[1]["total"], 0)
-        with self.assertRaisesRegex(ValueError, "Modified export"):
-            self.vault.export(identifier, selected=None)
+        exported = self.vault.export(identifier, selected=None).payload
+        self.assertIn(b"EMAIL:avery@example.invalid", exported)
+        self.assertNotIn(b"EMAIL:avery@EXAMPLE.INVALID", exported)
         self.post("/api/session/close", {"session": identifier})
         reopened = self.post("/api/session/open", {"session": identifier})[1]
         self.assertEqual(reopened["epoch"], edited["epoch"])

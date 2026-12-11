@@ -361,30 +361,43 @@ class Vault:
         return read(self, session_id).snapshot
 
     def export(self, session_id: str, *, selected: tuple[str, ...] | None,
-               acknowledge_warnings: bool = False) -> Export:
-        """Export an explicit full import (None) or a nonempty selection."""
+               acknowledge_warnings: bool = False, expected_epoch: int | None = None) -> Export:
+        """Independently validate the exact working snapshot before any download."""
         if selected is not None and not selected:
             raise StorageError("Select at least one contact for export.")
-        from .working import has_edits
+        from . import modified_export, working
 
         with _database(self.catalog, self.key, "ro") as connection:
             connection.execute("BEGIN")
-            snapshot, data = self._verified_session(connection, session_id)
-            if has_edits(connection, snapshot.id):
-                raise StorageError("This session has edited contacts. Modified export is unavailable. Use the original backup for recovery.")
-            if not snapshot.records or any(issue.blocking for issue in snapshot.issues):
+            original, data = self._verified_session(connection, session_id)
+            state = working._state(connection, original)
+            snapshot = state.snapshot
+            if expected_epoch is not None and expected_epoch != state.epoch:
+                raise StorageError("The session changed. Refresh the export selection.")
+            if not snapshot.records or any(issue.blocking for issue in original.issues):
                 raise StorageError("Unresolved VCF integrity issues block export. The original backup is available.")
-            if snapshot.issues and not acknowledge_warnings:
-                raise StorageError("Review the VCF compatibility warnings before exporting.")
             if selected is None:
                 records = snapshot.records
-                pieces = (data,)
             else:
                 wanted = {_session_id(value) for value in selected}
                 records = tuple(record for record in snapshot.records if record.id in wanted)
                 if len(records) != len(wanted):
-                    raise StorageError("The selection contains contacts outside this import.")
-                pieces = tuple(data[record.card.start:record.card.end] for record in records)
-            payload = b"".join(pieces)
-            vcf.verify_reimport(payload, pieces, tuple(record.card for record in records))
-            return Export(payload, tuple(record.id for record in records), _digest(payload), snapshot.issues)
+                    raise StorageError("The selection contains contacts outside this import or retired by a merge.")
+            if state.modified:
+                payload = modified_export.render(data, original.records, records)
+                issues = vcf.inspect(payload).issues
+                if any(issue.blocking or issue.code == "duplicate-provider-uid" for issue in issues):
+                    raise StorageError("Unresolved VCF integrity issues block modified export.")
+                warnings = tuple(dict.fromkeys((*original.issues, *issues)))
+                if warnings and not acknowledge_warnings:
+                    raise StorageError("Review the VCF compatibility warnings before exporting.")
+                modified_export.verify(payload, data, original.records, records)
+            else:
+                warnings = snapshot.issues
+                if warnings and not acknowledge_warnings:
+                    raise StorageError("Review the VCF compatibility warnings before exporting.")
+                pieces = (data,) if selected is None else tuple(
+                    data[record.card.start:record.card.end] for record in records)
+                payload = b"".join(pieces)
+                vcf.verify_reimport(payload, pieces, tuple(record.card for record in records))
+            return Export(payload, tuple(record.id for record in records), _digest(payload), warnings)
