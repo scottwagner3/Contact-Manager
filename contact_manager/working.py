@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
 from . import vcf
@@ -25,6 +25,10 @@ _SCHEMA = (
         timestamp TEXT NOT NULL, kind TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0,
         changes TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS change_history_session ON change_history(session_id, id)",
+    """CREATE TABLE IF NOT EXISTS session_merges (
+        session_id TEXT NOT NULL REFERENCES imports(id), source TEXT NOT NULL REFERENCES records(id),
+        survivor TEXT NOT NULL REFERENCES records(id), CHECK(source != survivor),
+        PRIMARY KEY(session_id, source))""",
 )
 
 
@@ -32,8 +36,14 @@ def _installed(conn) -> bool:
     return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'working_cards'").fetchone())
 
 
+def _merges(conn, session: str) -> dict[str, str]:
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'session_merges'").fetchone() is None:
+        return {}
+    return dict(conn.execute("SELECT source, survivor FROM session_merges WHERE session_id = ?", (session,)))
+
+
 def has_edits(conn, session: str) -> bool:
-    return _installed(conn) and bool(conn.execute(
+    return bool(_merges(conn, session)) or _installed(conn) and bool(conn.execute(
         "SELECT 1 FROM working_cards WHERE session_id = ? AND patch IS NOT NULL LIMIT 1", (session,)
     ).fetchone())
 
@@ -49,9 +59,9 @@ def _protected(prop: vcf.Property) -> bool:
                    for key, value in prop.parameters))
 
 
-def _check_card(original: vcf.Card, card: vcf.Card):
+def _check_card(original: vcf.Card, card: vcf.Card, *, preserve_protected: bool = True):
     if ((original.start, original.end, original.version) != (card.start, card.end, card.version)
-            or tuple(p for p in original.properties if _protected(p))
+            or preserve_protected and tuple(p for p in original.properties if _protected(p))
             != tuple(p for p in card.properties if _protected(p))):
         raise StorageError("The change would alter protected source properties.")
     required = {"N"} if card.version == "2.1" else {"N", "FN"} if card.version == "3.0" else {"FN"}
@@ -75,15 +85,19 @@ def _wire(prop: vcf.Property, version: str) -> vcf.Property:
         raise StorageError("The edited property cannot be represented safely.") from None
 
 
-def _encode(original: vcf.Card, edited: vcf.Card) -> str | None:
-    _check_card(original, edited)
+def _encode(original: vcf.Card, edited: vcf.Card, sources: dict[str, vcf.Card]) -> str | None:
+    _check_card(original, edited, preserve_protected=not sources)
     if edited.properties == original.properties:
         return None
     positions = {id(prop): i for i, prop in enumerate(original.properties)}
+    references = {id(prop): [identifier, i] for identifier, card in sources.items()
+                  for i, prop in enumerate(card.properties)}
     pieces = []
     for prop in edited.properties:
         if id(prop) in positions:
             pieces.append(positions[id(prop)])
+        elif id(prop) in references:
+            pieces.append(references[id(prop)])
         else:
             if _protected(prop):
                 raise StorageError("The change would rewrite protected metadata.")
@@ -96,7 +110,7 @@ def _encode(original: vcf.Card, edited: vcf.Card) -> str | None:
     return result
 
 
-def _decode(original: vcf.Card, patch: str | None) -> vcf.Card:
+def _decode(original: vcf.Card, patch: str | None, sources: dict[str, vcf.Card] | None = None) -> vcf.Card:
     if patch is None:
         return original
     try:
@@ -104,12 +118,22 @@ def _decode(original: vcf.Card, patch: str | None) -> vcf.Card:
             raise ValueError
         props = []
         used = set()
+        remote = set()
         for row in json.loads(patch):
             if type(row) is int:
                 if row < 0 or row in used:
                     raise ValueError
                 props.append(original.properties[row])
                 used.add(row)
+            elif isinstance(row, list) and len(row) == 2:
+                identifier, index = row
+                if not sources or identifier not in sources or type(index) is not int or index < 0:
+                    raise ValueError
+                reference = (identifier, index)
+                if reference in remote:
+                    raise ValueError
+                props.append(sources[identifier].properties[index])
+                remote.add(reference)
             else:
                 group, name, params, value, body = row
                 prop = vcf.Property(group, name, tuple((key, bytes.fromhex(val)) for key, val in params),
@@ -118,7 +142,7 @@ def _decode(original: vcf.Card, patch: str | None) -> vcf.Card:
                     raise ValueError
                 props.append(_wire(prop, original.version))
         card = replace(original, properties=tuple(props))
-        _check_card(original, card)
+        _check_card(original, card, preserve_protected=not sources)
         return card
     except (IndexError, AttributeError, TypeError, ValueError, RecursionError):
         raise StorageError("The encrypted working contact failed integrity validation.") from None
@@ -135,6 +159,7 @@ class State:
     modified: bool
     undo_available: bool
     migration_only: bool
+    merged: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +167,18 @@ class Update:
     cards: dict[str, vcf.Card]
     decisions: dict[str, dict | None]
     revisions: dict[str, int]
+    merges: dict[str, str | None] = field(default_factory=dict)
+    detail: dict = field(default_factory=dict)
+
+
+def _sources(originals: dict[str, vcf.Card], merged: dict[str, str]) -> dict[str, dict[str, vcf.Card]]:
+    result: dict[str, dict[str, vcf.Card]] = {}
+    for source, survivor in merged.items():
+        if (source not in originals or survivor not in originals or survivor in merged
+                or originals[source].version != originals[survivor].version):
+            raise StorageError("The saved merge dependencies are invalid.")
+        result.setdefault(survivor, {})[source] = originals[source]
+    return result
 
 
 def _state(conn, original: Snapshot) -> State:
@@ -160,14 +197,18 @@ def _state(conn, original: Snapshot) -> State:
         epoch, undo_available = conn.execute(
             "SELECT coalesce(max(id), 0), max(kind != 'undo' AND undone = 0) FROM change_history WHERE session_id = ?",
             (original.id,)).fetchone()
-    if cards.keys() - {record.id for record in original.records}:
+    originals = {record.id: record.card for record in original.records}
+    if cards.keys() - originals.keys():
         raise StorageError("A working record does not belong to the verified import.")
-    records = tuple(replace(record, card=_decode(record.card, cards[record.id][1]))
-                    if record.id in cards else record for record in original.records)
+    merged = _merges(conn, original.id)
+    sources = _sources(originals, merged)
+    decoded = {key: _decode(originals[key], patch, sources.get(key)) for key, (_, patch) in cards.items()}
+    records = tuple(replace(record, card=decoded.get(record.id, record.card))
+                    for record in original.records if record.id not in merged)
     patches = {key: patch for key, (_, patch) in cards.items()}
     return State(original, replace(original, records=records), {key: rev for key, (rev, _) in cards.items()},
-                 patches, decisions, epoch, any(patch is not None for patch in patches.values()),
-                 bool(undo_available), intent == ("migration",))
+                 patches, decisions, epoch, bool(merged) or any(patch is not None for patch in patches.values()),
+                 bool(undo_available), intent == ("migration",), merged)
 
 
 def read(vault: Vault, session: str) -> State:
@@ -181,6 +222,15 @@ def _store_card(conn, session, contact, revision, patch):
     conn.execute("""INSERT INTO working_cards VALUES (?, ?, ?, ?)
         ON CONFLICT(session_id, contact_id) DO UPDATE SET revision=excluded.revision, patch=excluded.patch""",
         (session, contact, revision, patch))
+
+
+def _store_merge(conn, session, source, survivor):
+    if survivor is None:
+        conn.execute("DELETE FROM session_merges WHERE session_id = ? AND source = ?", (session, source))
+    else:
+        conn.execute("""INSERT INTO session_merges VALUES (?, ?, ?)
+            ON CONFLICT(session_id, source) DO UPDATE SET survivor=excluded.survivor""",
+            (session, source, survivor))
 
 
 def _store_decision(conn, session, key, row):
@@ -225,20 +275,52 @@ def transact(vault: Vault, session: str, basis: str, epoch: int | None, kind: st
         ):
             raise StorageError("The contact revision changed. Reopen the contact and review the current values.")
         originals = {record.id: record.card for record in state.original.records}
-        changes = {"cards": {}, "decisions": {}}
+        current = {record.id: record.card for record in state.snapshot.records}
+        merges = dict(state.merged)
+        changes = {"cards": {}, "decisions": {}, "merges": {}, "detail": update.detail}
+        touched = set()
+        restoring = kind in {"restore_contact", "restore_session"}
+        if update.merges and (kind not in {"merge", "restore_session"}
+                              or kind == "merge" and len(update.merges) != 1):
+            raise StorageError("A merge changes exactly one source dependency.")
+        for source, survivor in update.merges.items():
+            before = merges.get(source)
+            if before == survivor:
+                continue
+            if (survivor is None) != restoring:
+                raise StorageError("Only a full-session restore can clear merge dependencies.")
+            if not {item for item in (source, before, survivor) if item is not None} <= update.cards.keys():
+                raise StorageError("Every affected merge contact requires a verified revision.")
+            touched.update(item for item in (source, before, survivor) if item is not None)
+            changes["merges"][source] = [before, survivor]
+            if survivor is None:
+                merges.pop(source)
+            elif before is not None or source not in current or survivor not in current:
+                raise StorageError("A merged source must stay bound to its surviving contact.")
+            else:
+                merges[source] = survivor
+        sources = _sources(originals, merges)
         for contact, card in update.cards.items():
-            if contact not in originals:
-                raise StorageError("The contact does not belong to this session.")
-            before, after = state.patches.get(contact), _encode(originals[contact], card)
-            if before != after:
+            if contact not in originals or not restoring and contact not in current:
+                raise StorageError("The contact does not belong to the active working records.")
+            if restoring:
+                if card != originals[contact]:
+                    raise StorageError("A restore must use the verified original record.")
+            elif contact not in changes["merges"] and contact not in touched:
+                _check_card(current[contact], card)
+            before = state.patches.get(contact)
+            after = _encode(originals[contact], card, sources.get(contact, {}))
+            if before != after or contact in touched:
                 _store_card(conn, session, contact, state.revisions.get(contact, 0) + 1, after)
                 changes["cards"][contact] = [before, after]
+        for source, (_, survivor) in changes["merges"].items():
+            _store_merge(conn, session, source, survivor)
         for key, row in update.decisions.items():
             before = state.decisions.get(key)
             if before != row:
                 _store_decision(conn, session, key, row)
                 changes["decisions"][key] = [before, row]
-        if changes["cards"] or changes["decisions"]:
+        if changes["cards"] or changes["decisions"] or changes["merges"]:
             _history(conn, session, kind, changes)
         return _state(conn, state.original)
 
@@ -253,11 +335,10 @@ def undo(vault: Vault, session: str, basis: str, epoch: int) -> State:
         id_, data = entry
         changes = json.loads(data)
         originals = {record.id: record.card for record in state.original.records}
-        inverse = {"cards": {}, "decisions": {}}
+        inverse = {"cards": {}, "decisions": {}, "merges": {}, "detail": {"undoes": id_}}
         for contact, (before, after) in changes["cards"].items():
             if state.patches.get(contact) != after or contact not in originals:
                 raise StorageError("The latest edit no longer matches the undo history.")
-            _decode(originals[contact], before)
             _store_card(conn, session, contact, state.revisions.get(contact, 0) + 1, before)
             inverse["cards"][contact] = [after, before]
         for key, (before, after) in changes["decisions"].items():
@@ -265,6 +346,32 @@ def undo(vault: Vault, session: str, basis: str, epoch: int) -> State:
                 raise StorageError("The latest decision no longer matches the undo history.")
             _store_decision(conn, session, key, before)
             inverse["decisions"][key] = [after, before]
+        for source, (before, after) in changes.get("merges", {}).items():
+            if state.merged.get(source) != after:
+                raise StorageError("The latest merge no longer matches the undo history.")
+            _store_merge(conn, session, source, before)
+            inverse["merges"][source] = [after, before]
         conn.execute("UPDATE change_history SET undone = 1 WHERE id = ?", (id_,))
         _history(conn, session, "undo", inverse)
         return _state(conn, state.original)
+
+
+def restoration(state: State, contact: str | None) -> Update:
+    originals = {record.id: record.card for record in state.original.records}
+    if contact is None:
+        affected = {key for key, patch in state.patches.items() if patch is not None}
+        affected.update(state.merged)
+        affected.update(state.merged.values())
+        decisions = {key: None for key in state.decisions}
+        merges = dict.fromkeys(state.merged)
+    else:
+        if contact not in originals:
+            raise StorageError("That contact does not belong to this session.")
+        if contact in state.merged or contact in state.merged.values():
+            raise StorageError("This contact belongs to an active merge. Undo the merge or restore the whole session.")
+        affected = {contact} if state.patches.get(contact) is not None else set()
+        decisions = {key: None for key, row in state.decisions.items() if row.get("contact") == contact}
+        merges = {}
+    return Update({key: originals[key] for key in sorted(affected)}, decisions,
+                  {key: state.revisions.get(key, 0) for key in affected}, merges,
+                  {"contact": contact} if contact is not None else {})

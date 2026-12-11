@@ -284,3 +284,11 @@ Interactive duplicate merges, full filtering and inspection of history, independ
 A finding emitted by the current rules becomes actionable when a manual edit recreates it, even if its evidence fingerprint matches an earlier approval. Accepted occurrences are recorded per contact revision. They remain visible in the accepted queue and in encrypted changeset history alongside any recurring pending finding. Rejections and skips continue to follow unchanged evidence. Approving a dismissed finding clears its current dismissal, and sequential undo restores the previous decision and values atomically.
 
 Two synthetic regressions cover repeated approval across reopen, preservation of unrelated rejection and skip decisions, both approval events in history, sequential undo, exact original export after restoration, and undo of a prior skip. The frontend build and Chromium working-contact flow passed. The local Python suite reported 135 passes and the expected Linux native-credential skip. PR #8 tracks cross-platform verification for this follow-up.
+
+## Milestone 4C merge, history, restoration and export
+
+### Checkpoint 1 · transactional pairwise merge and restoration
+
+Started from the Milestone 4B merge at `2327af3`. Merges now retain one stable survivor ID and archive the source in a reversible encrypted relationship. Working properties can reference either verified original without rewriting attachments, grouped labels or custom bytes. Each commit recomputes the candidate, rechecks both contact revisions and requires explicit conflict choices. Different provider UIDs, incompatible versions and unresolved linked groups block the merge. A survivor can take another source only when direct evidence supports the original survivor and every prior source against the new source. Sequential undo restores both contacts and their working values. Individual restore is blocked for active merge participants. Full-session restore clears the dependencies atomically and can itself be undone.
+
+Focused synthetic tests cover conflicting field selection, stable IDs, stale revisions, unsafe transitive candidates, protected UID and group conflicts, full restoration and rollback after a failing history write. The graphical controls and independent modified-export gate follow in later checkpoints.
