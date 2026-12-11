@@ -314,8 +314,8 @@ Linux ran 146 Python tests with 145 passes and the expected OS credential-store 
 
 The independent parser can reject otherwise inspectable legacy layouts, such as unindented vCard 2.1 base64 continuations. Edited export fails closed for those layouts. Provider-specific migration acceptance, signed installers, Apple Silicon and extended performance validation are outstanding. Multi-contact group merging, arbitrary historical undo and spreadsheet work remain outside this batch.
 
-### Checkpoint 4 · cross-platform CI blocker
+### Checkpoint 4 · cross-platform validation
 
-PR #9 targets `main` at `fcac646`. All three mandatory GitHub Actions jobs stopped before checkout or tests. Their check annotations report failed recent payments or a spending limit that prevents jobs from starting. There is no platform regression result for this revision. The PR remains in draft until the account can start the existing workflow. The already tested commit is unchanged on GitHub to avoid another blocked run. [Blocked CI run](https://github.com/scottwagner3/Contact-Manager/actions/runs/48786600229)
+The GitHub Actions rerun for PR #9 passed on Linux (`ubuntu-latest`), Windows (`windows-latest`), and macOS Intel (`macos-26-intel`) at implementation commit `fcac646`. All three jobs built the frontend and ran the mandatory Python regression suite with SQLCipher. The Linux job also passed the npm and hash-pinned Python dependency audits. The rerun cleared the earlier billing blocker without application or test changes. [Successful CI rerun](https://github.com/scottwagner3/Contact-Manager/actions/runs/48786600229/attempts/3)
 
-The local npm audit and hash-pinned Python audit reported no known vulnerabilities. Linux regression, frontend build and Chromium results remain verified as described above. Once the repository owner restores GitHub Actions billing or the spending limit, rerun the existing matrix and reconcile the PR status before review.
+Local Chromium workflow coverage is recorded above. Apple Silicon and provider interoperability remain outstanding validation requirements.
