@@ -218,9 +218,16 @@ class LocalHandler(BaseHTTPRequestHandler):
                 return
             if self.path == "/api/session/export":
                 filename, exported = workspace.export(self._object(self._body("application/json", MAX_JSON_BYTES)))
-                self._reply(200, "application/octet-stream", exported.payload, **{
+                media_type = "text/csv; charset=utf-8" if filename.lower().endswith(".csv") else "application/octet-stream"
+                self._reply(200, media_type, exported.payload, **{
                     "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
                     "X-Contact-Count": str(len(exported.contact_ids)), "X-Contact-SHA256": exported.sha256,
+                })
+                return
+            if self.path == "/api/session/export/report":
+                report = workspace.export_preview(self._object(self._body("application/json", MAX_JSON_BYTES)), report=True)
+                self._reply(200, "application/json", json.dumps(report, ensure_ascii=True).encode(), **{
+                    "Content-Disposition": "attachment; filename=contact-compatibility-report.json",
                 })
                 return
             handlers = {
@@ -230,6 +237,7 @@ class LocalHandler(BaseHTTPRequestHandler):
                 "/api/review/decide": workspace.decide, "/api/session/undo": workspace.undo,
                 "/api/merge/preview": workspace.merge_preview, "/api/merge/apply": workspace.merge,
                 "/api/session/restore": workspace.restore,
+                "/api/session/export/preview": workspace.export_preview,
                 "/api/settings": workspace.save_settings, "/api/settings/session": workspace.configure_session,
                 "/api/storage/delete": workspace.delete_storage,
             }

@@ -9,9 +9,9 @@ from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 from hashlib import sha256
 
-from . import history, merge_actions, name_rules, preferences, review, spreadsheet, working
+from . import history, merge_actions, migration, name_rules, preferences, providers, review, spreadsheet, working
 from .contact_fields import split_value, unescape
-from .storage import ImportSetup, Snapshot, Vault, _database, validate_filename
+from .storage import ImportSetup, Snapshot, Vault, _database, validate_filename, verified_working_vcf
 from .vcf import Card, Property
 
 EDITABLE = working.EDITABLE
@@ -119,6 +119,7 @@ class ActiveSession:
     summaries: tuple[dict, ...]
     search_values: dict[str, tuple[str, ...]]
     state: working.State
+    source: dict
 
     @classmethod
     def from_state(cls, state: working.State, setup: ImportSetup | None):
@@ -128,7 +129,8 @@ class ActiveSession:
         keywords = {identifier: tuple(_searchable(prop.text) for prop in card.properties
                                       if prop.name in _SEARCH_FIELDS and prop.text)
                     for identifier, card in cards.items()}
-        return cls(snapshot, setup, cards, summaries, keywords, state)
+        source = providers.source_report(state.original, setup.source if setup else "unknown")
+        return cls(snapshot, setup, cards, summaries, keywords, state, source)
 
     def public(self) -> dict:
         snapshot = self.snapshot
@@ -139,7 +141,7 @@ class ActiveSession:
                 "setup": asdict(self.setup) if self.setup else None,
                 "epoch": self.state.epoch, "modified": self.state.modified, "undoAvailable": self.state.undo_available,
                 "migrationOnly": self.state.migration_only, "mergedCount": len(self.state.merged),
-                "preferences": self.state.configuration.public()}
+                "preferences": self.state.configuration.public(), "sourceInspection": self.source}
 
     def get_card(self, identifier) -> Card:
         card = self.cards.get(identifier) if isinstance(identifier, str) else None
@@ -205,7 +207,8 @@ class Workspace:
             if state.epoch != self.active.state.epoch:
                 self._activate(state, self.active.setup)
         return {"active": self.public(), "sessions": [asdict(saved) for saved in self.vault.sessions()],
-                "recentSession": preferences.recent(self.vault), "settings": preferences.read(self.vault).public()}
+                "recentSession": preferences.recent(self.vault), "settings": preferences.read(self.vault).public(),
+                "providerCatalog": providers.catalog()}
 
     def settings(self):
         return {"settings": preferences.read(self.vault).public(), "rules": preferences.rule_specs(),
@@ -361,7 +364,7 @@ class Workspace:
     def history_event(self, active, filters):
         return history.event(self.vault, active.snapshot.id, filters)
 
-    def export(self, payload):
+    def _export_selection(self, payload):
         active = self.require_active(payload.get("session"))
         if payload.get("basis") != active.snapshot.sha256:
             raise WorkspaceError("The verified source changed. Refresh the export selection.", 409)
@@ -371,13 +374,64 @@ class Workspace:
                     or not all(isinstance(identifier, str) for identifier in selected)
                     or len(set(selected)) != len(selected))):
             raise WorkspaceError("Choose all contacts or a nonempty contact selection.")
+        return active, tuple(sorted(selected)) if selected is not None else None
+
+    def _export_plan(self, state, records, options):
+        plan = migration.plan(state.original, records, options)
+        counts = review.counts(self._rows)
+        if counts["pending"] + counts["skipped"]:
+            plan.findings.add("warning", "pending-cleanup", "Pending cleanup suggestions will not be applied to this export.")
+        return plan
+
+    def _approval_token(self, state, selected, options):
+        value = ["destination-export-v1", state.original.id, state.original.sha256, state.epoch, selected, asdict(options)]
+        return hmac.digest(self._draft_key, json.dumps(value, sort_keys=True).encode(), "sha256").hex()
+
+    def export_preview(self, payload, *, report=False):
+        active, selected = self._export_selection(payload)
+        options = migration.Options.parse(payload.get("options"))
+        with self.vault.export_snapshot(active.snapshot.id, selected=selected, expected_epoch=self._epoch(payload)) as (state, _, records):
+            if state.original.sha256 != payload.get("basis"):
+                raise WorkspaceError("The verified source changed. Refresh the export selection.", 409)
+            plan = self._export_plan(state, records, options)
+            result = plan.public(full=report)
+            if report:
+                return result
+            result["token"] = None if result["counts"].get("block") else self._approval_token(state, selected, options)
+            return result
+
+    def export(self, payload):
+        active, selected = self._export_selection(payload)
         filename = payload.get("filename")
-        validate_filename(filename)
-        result = self.vault.export(active.snapshot.id,
-                                   selected=tuple(selected) if selected is not None else None,
-                                   acknowledge_warnings=payload.get("acknowledgeWarnings") is True,
-                                   expected_epoch=self._epoch(payload))
-        return filename, result
+        if "options" not in payload:
+            if active.setup and active.setup.destination != "generic":
+                raise WorkspaceError("Review the destination compatibility plan before exporting.", 409)
+            validate_filename(filename)
+            return filename, self.vault.export(active.snapshot.id, selected=selected, expected_epoch=self._epoch(payload),
+                                               acknowledge_warnings=payload.get("acknowledgeWarnings") is True)
+
+        options = migration.Options.parse(payload["options"])
+        validate_filename(filename, extensions=(options.extension,))
+        with self.vault.export_snapshot(active.snapshot.id, selected=selected, expected_epoch=self._epoch(payload)) as (state, data, records):
+            token = payload.get("token")
+            if (state.original.sha256 != payload.get("basis") or not isinstance(token, str)
+                    or not re.fullmatch(r"[a-f0-9]{64}", token)
+                    or not hmac.compare_digest(token, self._approval_token(state, selected, options))):
+                raise WorkspaceError("Review the current destination, contact selection and format before exporting.", 409)
+            plan = self._export_plan(state, records, options)
+            counts = plan.findings.counts()
+            if counts.get("block"):
+                raise WorkspaceError("Resolve the blocking destination compatibility findings before exporting.", 409)
+            if counts.get("warning") and payload.get("acknowledgeWarnings") is not True:
+                raise WorkspaceError("Acknowledge the destination warnings before exporting.", 409)
+            if counts.get("transform") and payload.get("approveTransforms") is not True:
+                raise WorkspaceError("Approve the listed destination transformations before exporting.", 409)
+            if counts.get("exclude") and payload.get("approveExclusions") is not True:
+                raise WorkspaceError("Approve the listed exclusions before exporting.", 409)
+            if options.format == "vcf-original":
+                return filename, verified_working_vcf(state, data, records, all_contacts=selected is None,
+                                                      acknowledge_warnings=True)
+            return filename, migration.finish(plan, state.original, data)
 
     def spreadsheet_download(self, payload):
         active = self.require_active(payload.get("session"))

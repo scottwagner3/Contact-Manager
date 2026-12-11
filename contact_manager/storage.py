@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Self
 
-from . import vcf
+from . import providers, vcf
 
 CATALOG = "workspace.sqlite3"
 ORIGINALS = "originals"
@@ -116,7 +116,7 @@ def _session_id(value: str) -> str:
         raise StorageError("Invalid session or contact identifier.") from None
 
 
-PROVIDERS = frozenset({"icloud", "outlook", "google", "android", "generic", "unknown"})
+PROVIDERS = frozenset(providers.PROVIDERS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,11 +145,11 @@ class SavedSession:
     backup_available: bool = True
 
 
-def validate_filename(filename: str) -> None:
+def validate_filename(filename: str, *, extensions=(".vcf", ".vcard")) -> None:
     if (not isinstance(filename, str) or not 1 <= len(filename) <= 255
             or not filename.isprintable() or any(character in filename for character in "/\\:")
-            or Path(filename).suffix.lower() not in {".vcf", ".vcard"}):
-        raise StorageError("Choose a .vcf or .vcard file with a valid filename.")
+            or Path(filename).suffix.lower() not in extensions):
+        raise StorageError(f"Choose a valid filename ending in {' or '.join(extensions)}.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -446,9 +446,15 @@ class Vault:
     def export(self, session_id: str, *, selected: tuple[str, ...] | None,
                acknowledge_warnings: bool = False, expected_epoch: int | None = None) -> Export:
         """Independently validate the exact working snapshot before any download."""
+        with self.export_snapshot(session_id, selected=selected, expected_epoch=expected_epoch) as (state, data, records):
+            return verified_working_vcf(state, data, records, all_contacts=selected is None,
+                                        acknowledge_warnings=acknowledge_warnings)
+
+    @contextmanager
+    def export_snapshot(self, session_id: str, *, selected: tuple[str, ...] | None, expected_epoch: int | None = None):
         if selected is not None and not selected:
             raise StorageError("Select at least one contact for export.")
-        from . import modified_export, working
+        from . import working
 
         with _database(self.catalog, self.key, "ro") as connection:
             connection.execute("BEGIN")
@@ -466,21 +472,29 @@ class Vault:
                 records = tuple(record for record in snapshot.records if record.id in wanted)
                 if len(records) != len(wanted):
                     raise StorageError("The selection contains contacts outside this import or absent from the active working records.")
-            if state.modified:
-                payload = modified_export.render(data, original.records, records)
-                issues = vcf.inspect(payload).issues
-                if any(issue.blocking or issue.code == "duplicate-provider-uid" for issue in issues):
-                    raise StorageError("Unresolved VCF integrity issues block modified export.")
-                warnings = tuple(dict.fromkeys((*original.issues, *issues)))
-                if warnings and not acknowledge_warnings:
-                    raise StorageError("Review the VCF compatibility warnings before exporting.")
-                modified_export.verify(payload, data, original.records, records)
-            else:
-                warnings = snapshot.issues
-                if warnings and not acknowledge_warnings:
-                    raise StorageError("Review the VCF compatibility warnings before exporting.")
-                pieces = (data,) if selected is None else tuple(
-                    data[record.card.start:record.card.end] for record in records)
-                payload = b"".join(pieces)
-                vcf.verify_reimport(payload, pieces, tuple(record.card for record in records))
-            return Export(payload, tuple(record.id for record in records), _digest(payload), warnings)
+            yield state, data, records
+
+
+def verified_working_vcf(state, data, records, *, all_contacts, acknowledge_warnings):
+    """Publish only independently validated, selected bytes from a verified snapshot."""
+    from . import modified_export
+
+    original = state.original
+    if state.modified:
+        payload = modified_export.render(data, original.records, records)
+        issues = vcf.inspect(payload).issues
+        if any(issue.blocking or issue.code == "duplicate-provider-uid" for issue in issues):
+            raise StorageError("Unresolved VCF integrity issues block modified export.")
+        warnings = tuple(dict.fromkeys((*original.issues, *issues)))
+        if warnings and not acknowledge_warnings:
+            raise StorageError("Review the VCF compatibility warnings before exporting.")
+        modified_export.verify(payload, data, original.records, records)
+    else:
+        warnings = original.issues
+        if warnings and not acknowledge_warnings:
+            raise StorageError("Review the VCF compatibility warnings before exporting.")
+        pieces = (data,) if all_contacts else tuple(
+            data[record.card.start:record.card.end] for record in records)
+        payload = b"".join(pieces)
+        vcf.verify_reimport(payload, pieces, tuple(record.card for record in records))
+    return Export(payload, tuple(record.id for record in records), _digest(payload), warnings)

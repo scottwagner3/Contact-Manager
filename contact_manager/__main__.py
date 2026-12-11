@@ -6,7 +6,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from . import address_rules, keys, merge_planning, phone_rules, preferences, vcf
+from . import address_rules, keys, merge_planning, phone_rules, preferences, providers, vcf
 from .cleanup import CleanupError, Engine, Mode
 from .name_rules import NameOrder
 from .storage import Snapshot, StorageError, Vault, write_download
@@ -64,6 +64,7 @@ def _summary(snapshot) -> dict:
     return {
         "session": snapshot.id,
         "sha256": snapshot.sha256,
+        "source_inspection": providers.source_report(snapshot, "unknown"),
         "contacts": [{"id": record.id, "version": record.card.version} for record in snapshot.records],
         "issues": [
             {"code": issue.code, "line": issue.line, "blocks_export": issue.blocking}

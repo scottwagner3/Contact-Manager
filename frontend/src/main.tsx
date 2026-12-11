@@ -1,10 +1,11 @@
 import {useEffect, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
-import {api, errorMessage, formatDate, providers, readPref, type Active, type Contact, type Display, type Draft,
-  type Home, type List, type Overrides, type ReviewRow, type SettingsChange, type Setup} from "./api";
+import {api, errorMessage, formatDate, readPref, type Active, type Contact, type Display, type Draft,
+  type Home, type List, type Overrides, type ProviderCatalog, type ReviewRow, type SettingsChange, type Setup} from "./api";
 import {Editor, emptyDraft} from "./editor";
 import {Review, ReviewStats} from "./review";
-import {Duplicates, ExportContacts, History} from "./session_tools";
+import {Duplicates, History} from "./session_tools";
+import {ExportContacts, Guide, SourceDetails} from "./migration";
 import {Spreadsheets} from "./spreadsheet";
 import {SettingsPanel} from "./settings";
 import {StoragePanel} from "./storage";
@@ -12,7 +13,7 @@ import "./styles.css";
 
 type Page = "dashboard" | "contacts" | "import" | "review" | "duplicates" | "history" | "export" | "spreadsheet" | "settings" | "storage";
 const titles: Record<Page, string> = {dashboard: "Dashboard", contacts: "Contacts", import: "Import vCard",
-  review: "Cleanup review", duplicates: "Duplicates", history: "Change history", export: "Export vCard",
+  review: "Cleanup review", duplicates: "Duplicates", history: "Change history", export: "Export contacts",
   spreadsheet: "Excel and CSV", settings: "Settings", storage: "Storage and recovery"};
 const descriptions = {dashboard: "Manage your verified imports and saved sessions.",
   contacts: "Browse your working contacts and stage edits.",
@@ -20,7 +21,7 @@ const descriptions = {dashboard: "Manage your verified imports and saved session
   review: "Review suggestions for the current working contacts.",
   duplicates: "Review and resolve directly supported pairs.",
   history: "Inspect the session’s saved changes and reversals.",
-  export: "Export all active contacts or an explicit selection.",
+  export: "Review the destination format for all active contacts or an explicit selection.",
   spreadsheet: "Download contact data or review changes from a workbook.",
   settings: "Manage the Standard profile, session overrides and display preferences.",
   storage: "Manage saved sessions and recover verified original backups."};
@@ -234,7 +235,7 @@ function App() {
           <span aria-hidden="true" className="nav-symbol">◷</span><span className="nav-text">Change history</span></button>
         <button aria-current={page === "export" ? "page" : undefined} disabled={!active || importing}
           onClick={() => navigate("export")}>
-          <span aria-hidden="true" className="nav-symbol">↓</span><span className="nav-text">Export vCard</span></button>
+          <span aria-hidden="true" className="nav-symbol">↓</span><span className="nav-text">Export contacts</span></button>
         <button aria-current={page === "spreadsheet" ? "page" : undefined} disabled={importing}
           onClick={() => navigate("spreadsheet")}>
           <span aria-hidden="true" className="nav-symbol">▦</span><span className="nav-text">Excel and CSV</span></button>
@@ -291,7 +292,8 @@ function App() {
           }}/>}
         {page === "history" && active && <History key={active.id + ":" + historyContact} active={active}
           contact={historyContact} busy={busy} undo={undo} restore={() => restore()} dateFormat={home.settings.display.dateFormat}/>}
-        {page === "export" && active && <ExportContacts key={active.id} active={active} refresh={refresh}/>}
+        {page === "export" && active && <ExportContacts key={active.id} active={active} catalog={home.providerCatalog}
+          refresh={refresh} manageStorage={() => navigate("storage")}/>}
         {page === "spreadsheet" && <Spreadsheets key={active?.id ?? "template"} active={active} hasDrafts={!!draftCount}
           saved={(updated, message) => {setSelected(null); saved(updated, message);}} started={refreshAfterImport}
           refresh={refresh} setWorking={setImporting}/>}
@@ -308,7 +310,7 @@ function App() {
           flags={drafts} update={selected ? (draft) => {
             if (currentSession.current === active.id) setDrafts(previous => ({...previous, [selected.id]: draft}));
           } : () => {}} />}
-        {page === "import" && !active && <Importer onImported={refreshAfterImport} setImporting={setImporting} />}
+        {page === "import" && !active && <Importer catalog={home.providerCatalog} onImported={refreshAfterImport} setImporting={setImporting} />}
       </div>
     </main>
   </div>;
@@ -319,7 +321,7 @@ function Dashboard({home, busy, draftCount, onImport, browse, review, undo, clos
   close: () => void; download: () => void; open: (id: string) => void;
   review: (category?: string) => void; undo: () => void;
 }) {
-  const {active, sessions} = home;
+  const {active, sessions, providerCatalog} = home;
   const recent = !active ? sessions.find(item => item.id === home.recentSession && item.backup_available !== false) : undefined;
   const blocking = active?.issues.some(issue => issue.blocking) ?? false;
   return <>
@@ -336,10 +338,11 @@ function Dashboard({home, busy, draftCount, onImport, browse, review, undo, clos
             <span className="badge success">Verified original</span>
             <h3>{active.name}</h3>
             <p>{active.filename}</p>
-            {active.setup && <p>{providers[active.setup.source]} → {providers[active.setup.destination]} · {active.migrationOnly ? "Migration only" : active.setup.intent === "combined" ? "Cleanup and migration" : "Cleanup only"}</p>}
+            {active.setup && <p>{providerCatalog.providers[active.setup.source].name} → {providerCatalog.providers[active.setup.destination].name} · {active.migrationOnly ? "Migration only" : active.setup.intent === "combined" ? "Cleanup and migration" : "Cleanup only"}</p>}
           </div>
           {active.modified && <p className="notice warning" role="status">Working contacts have saved changes. Export vCard verifies the current records. The original backup is still available.</p>}
           {active.migrationOnly && <p className="notice" role="status">Migration only bypasses optional cleanup. The verified original is available.</p>}
+          <SourceDetails result={active.sourceInspection} catalog={providerCatalog}/>
           {blocking && <p className="notice warning" role="status">The backup is safe. This file has integrity issues, so recovered contacts are available for inspection only.</p>}
           {active.issues.length > 0 && <details className="import-issues">
             <summary>{active.issues.length} import {active.issues.length === 1 ? "issue" : "issues"}</summary>
@@ -378,7 +381,9 @@ function Dashboard({home, busy, draftCount, onImport, browse, review, undo, clos
   </>;
 }
 
-function Importer({onImported, setImporting}: {onImported: (active: Active) => Promise<void>; setImporting: (value: boolean) => void}) {
+function Importer({catalog, onImported, setImporting}: {
+  catalog: ProviderCatalog; onImported: (active: Active) => Promise<void>; setImporting: (value: boolean) => void;
+}) {
   const [step, setStep] = useState(1);
   const [setup, setSetup] = useState<Setup>({name: "", source: "generic", destination: "generic", intent: "cleanup"});
   const [file, setFile] = useState<File | null>(null);
@@ -406,14 +411,15 @@ function Importer({onImported, setImporting}: {onImported: (active: Active) => P
       <h2>Set up your import</h2>
       <div className="field-grid">
         <label className="field">Source<select aria-label="Source" value={setup.source} onChange={event => setSetup({...setup, source: event.target.value})}>
-          {Object.entries(providers).map(([key, value]) => <option key={key} value={key}>{value}</option>)}</select></label>
+          {Object.entries(catalog.providers).map(([key, provider]) => <option key={key} value={key}>{provider.name}</option>)}</select></label>
         <label className="field">Intended destination<select aria-label="Intended destination" value={setup.destination} onChange={event => setSetup({...setup, destination: event.target.value})}>
-          {Object.entries(providers).map(([key, value]) => <option key={key} value={key}>{value}</option>)}</select></label>
+          {Object.entries(catalog.providers).map(([key, provider]) => <option key={key} value={key}>{provider.name}</option>)}</select></label>
       </div>
       <label className="field">Workflow<select aria-label="Workflow" value={setup.intent} onChange={event => setSetup({...setup, intent: event.target.value as Setup["intent"]})}>
         <option value="cleanup">Cleanup only</option><option value="migration">Migration only</option>
         <option value="combined">Cleanup and migration</option>
       </select></label>
+      <Guide provider={catalog.providers[setup.source]} direction="source"/>
       <p className="muted small">Use a vCard exported from the source. Check how your destination handles repeated imports before migrating contacts.</p>
       <button className="primary" onClick={() => setStep(2)}>Continue to file</button>
     </> : <>
@@ -423,7 +429,10 @@ function Importer({onImported, setImporting}: {onImported: (active: Active) => P
           <input type="file" accept=".vcf,.vcard,text/vcard,text/x-vcard" onChange={event => {
             const selected = event.target.files?.[0] ?? null;
             if (!selected || !/\.(vcf|vcard)$/i.test(selected.name) || !selected.size || selected.size > 64 * 1024 * 1024) {
-              setFile(null); setError("Choose a nonempty .vcf or .vcard file up to 64 MiB."); return;
+              setFile(null);
+              setError(selected?.name.toLowerCase().endsWith(".csv") ? "CSV files are not accepted as migration sources. Choose an original .vcf file or use the supported blank workbook template."
+                : "Choose a nonempty .vcf or .vcard file up to 64 MiB.");
+              return;
             }
             setFile(selected); setError("");
             setSetup(previous => ({...previous, name: previous.name || selected.name.replace(/\.(vcf|vcard)$/i, "").slice(0, 120)}));
@@ -435,7 +444,8 @@ function Importer({onImported, setImporting}: {onImported: (active: Active) => P
       </> : <>
         <dl className="import-summary">
           <div><dt>File</dt><dd>{file?.name}</dd></div><div><dt>Session</dt><dd>{setup.name}</dd></div>
-          <div><dt>Source</dt><dd>{providers[setup.source]}</dd></div>
+          <div><dt>Selected source</dt><dd>{catalog.providers[setup.source].name}</dd></div>
+          <div><dt>Intended destination</dt><dd>{catalog.providers[setup.destination].name}</dd></div>
         </dl>
         <p className="muted">The vault verifies an encrypted copy before opening the contact list.</p>
       </>}

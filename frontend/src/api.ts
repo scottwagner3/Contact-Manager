@@ -4,7 +4,18 @@ export type Issue = {code: string; line: number; blocking: boolean};
 export type ReviewCounts = {pending: number; accepted: number; rejected: number; skipped: number; categories: Record<string, number>};
 export type Active = Saved & {name: string; basis: string; backup_name: string; issues: Issue[];
   epoch: number; modified: boolean; mergedCount: number; undoAvailable: boolean; migrationOnly: boolean;
-  preferences: {standard: Profile; overrides: Overrides; effective: Profile}; review: ReviewCounts};
+  preferences: {standard: Profile; overrides: Overrides; effective: Profile}; review: ReviewCounts;
+  sourceInspection: SourceInspection};
+export type SourceInspection = {format: string; versions: Record<string, number>; provider: string | null;
+  marked: number; message: string; mismatch: boolean; legacyTextCards: number; linkedCards: number; photoCards: number};
+export type Provider = {name: string; formats: string[]; source: string; destination: string; help: string | null};
+export type ProviderCatalog = {providers: Record<string, Provider>; formats: Record<string, string>};
+export type ExportOptions = {destination: string; format: string; exclude: boolean};
+type CompatibilityLevel = "block" | "warning" | "transform" | "exclude";
+export type CompatibilityPreview = {token: string | null; count: number; format: string; rule: string;
+  counts: Partial<Record<CompatibilityLevel, number>>; validation: string;
+  findings: {level: CompatibilityLevel; code: string; message: string; field: string | null; count: number}[]};
+export type ExportApproval = {acknowledgeWarnings: boolean; approveTransforms: boolean; approveExclusions: boolean};
 export type Mode = "A" | "P" | "M" | "I";
 export type Profile = {name_order: string | null; phone_format: string; phone_region: string | null;
   alternate_regions: string[]; region_style: string; street_style: string; modes: Record<string, Mode>};
@@ -44,7 +55,8 @@ export type HistoryPage = {events: HistoryEvent[]; total: number; pageSize: numb
 export type HistoryDetail = HistoryEvent & {pageSize: number; page: number; decisions: HistoricalDecision[][];
   contacts: {contact: string; name: string; before: PropertyPreview[]; after: PropertyPreview[];
              beforeSurvivor: string | null; afterSurvivor: string | null}[]};
-export type Home = {active: Active | null; sessions: Saved[]; recentSession: string | null; settings: Settings};
+export type Home = {active: Active | null; sessions: Saved[]; recentSession: string | null; settings: Settings;
+  providerCatalog: ProviderCatalog};
 export type Contact = {id: string; name: string; organization: string; phone: string; email: string; kind: string};
 export type List = {contacts: Contact[]; total: number; page: number; pageSize: number};
 export type Field = {
@@ -60,11 +72,6 @@ export type SpreadsheetPreview = {
   missing: string[]; recovered: number; cached: number;
   rows: {row: number | null; id: string | null; contact: string; action: "edit" | "add" | "delete";
     cells: {column: string; before: string; after: string}[]}[];
-};
-
-export const providers: Record<string, string> = {
-  generic: "Generic vCard", icloud: "Apple Contacts / iCloud", google: "Google Contacts",
-  outlook: "Outlook", android: "Android", unknown: "Unknown",
 };
 
 export function readPref(key: string, fallback: string) {
@@ -218,9 +225,16 @@ export const api = {
     return (await request("/api/history/event?" + new URLSearchParams({session: active.id, id: String(id),
       page: String(page)}), undefined, signal)).json();
   },
-  async export(active: Active, filename: string, selected: string[] | null, acknowledgeWarnings: boolean) {
-    const response = await request("/api/session/export", {...basis(active), filename, selected, acknowledgeWarnings,
-      scope: selected === null ? "all" : "selected"});
+  async compatibility(active: Active, options: ExportOptions, selected: string[] | null): Promise<CompatibilityPreview> {
+    return (await request("/api/session/export/preview", exportPayload(active, options, selected))).json();
+  },
+  async compatibilityReport(active: Active, options: ExportOptions, selected: string[] | null) {
+    await saveDownload(await request("/api/session/export/report", exportPayload(active, options, selected)),
+      "contact-compatibility-report.json");
+  },
+  async export(active: Active, options: ExportOptions, selected: string[] | null, filename: string, token: string,
+    approval: ExportApproval) {
+    const response = await request("/api/session/export", {...exportPayload(active, options, selected), filename, token, ...approval});
     await saveDownload(response, filename);
     return {count: Number(response.headers.get("X-Contact-Count")), hash: response.headers.get("X-Contact-SHA256")};
   },
@@ -262,6 +276,10 @@ export const api = {
     });
   },
 };
+
+function exportPayload(active: Active, options: ExportOptions, selected: string[] | null) {
+  return {...basis(active), options, selected, scope: selected === null ? "all" : "selected"};
+}
 
 export function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "The local operation could not be completed.";
