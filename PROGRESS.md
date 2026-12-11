@@ -248,3 +248,11 @@ A local Chromium interaction test passed on a synthetic encrypted vault, includi
 Cleanup review and approval queues, automated application, persisted decisions, editing transactions, undo/history, duplicate merging and independently validated modified exports remain for 4B/4C. Staging uses snapshot and property references. A future apply operation must reverify the backup and original inputs inside its transaction. Provider verification, Apple Silicon and other browser/assistive technology combinations remain unverified.
 
 Local validation completed the frontend type check and bundle, the 126-test Python regression suite with 125 passes and the Linux native-credential skip, and the Chromium interaction test at desktop and narrow viewport widths. The browser exercised the same production API and verified the backup bytes, draft isolation, absence of external requests and absence of page script errors. The review PR tracks the existing cross-platform CI matrix.
+
+## Milestone 4B cleanup review and safe editing
+
+### Checkpoint 1 · encrypted revision and undo foundation
+
+Started at the 4A merge, `03cc1a3`. Added encrypted working property overlays that reference exact immutable original properties and store only edited logical values. Stable contact IDs, protected properties and original bytes are preserved. Before any write, an immediate catalog transaction verifies the independent backup, original index, session basis and expected working revision. The same transaction records before/after snapshots and decisions. Sequential undo records an inverse event and advances revisions. Existing full and selected exports reject sessions with edited records. This gate allows the exact unmodified export again once sequential undo restores the original. The explicit original-backup path stays available.
+
+The initial storage suite and four new foundation regressions passed. Tests include storage reopen, stale revisions, a failing history trigger that rolls back all cards and decisions, protected metadata, exact backups, export gating and sequential undo. Application controls remain disconnected at this checkpoint.

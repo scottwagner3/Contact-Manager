@@ -131,7 +131,7 @@ class ImportSetup:
             raise StorageError("Enter a session name of at most 120 printable characters.")
         if (not isinstance(self.source, str) or self.source not in PROVIDERS
                 or not isinstance(self.destination, str) or self.destination not in PROVIDERS
-                or self.intent not in ("cleanup", "migration")):
+                or self.intent not in ("cleanup", "migration", "combined")):
             raise StorageError("Choose a source, destination and workflow from the available options.")
 
 
@@ -338,17 +338,16 @@ class Vault:
             raise StorageError("The encrypted backup does not match the requested session.")
         return Snapshot(normalized, filename, timestamp, digest, (), ()), data
 
-    def _session(self, session_id: str) -> tuple[Snapshot, bytes]:
+    def _verified_session(self, connection, session_id: str) -> tuple[Snapshot, bytes]:
         archived, data = self.original(session_id)
         inspection = vcf.inspect(data)
         indexed = self._index(archived.id, inspection)
-        with _database(self.catalog, self.key, "ro") as connection:
-            session = connection.execute(
-                "SELECT filename, imported_at, digest FROM imports WHERE id = ?", (archived.id,)
-            ).fetchone()
-            rows = connection.execute(
-                "SELECT id, start, end FROM records WHERE session_id = ? ORDER BY ordinal", (archived.id,)
-            ).fetchall()
+        session = connection.execute(
+            "SELECT filename, imported_at, digest FROM imports WHERE id = ?", (archived.id,)
+        ).fetchone()
+        rows = connection.execute(
+            "SELECT id, start, end FROM records WHERE session_id = ? ORDER BY ordinal", (archived.id,)
+        ).fetchall()
         if session != (archived.filename, archived.imported_at, archived.sha256) or rows != [
             (record.id, record.card.start, record.card.end) for record in indexed
         ]:
@@ -358,27 +357,34 @@ class Vault:
         ), data
 
     def inspect(self, session_id: str) -> Snapshot:
-        return self._session(session_id)[0]
+        from .working import read
+        return read(self, session_id).snapshot
 
     def export(self, session_id: str, *, selected: tuple[str, ...] | None,
                acknowledge_warnings: bool = False) -> Export:
         """Export an explicit full import (None) or a nonempty selection."""
         if selected is not None and not selected:
             raise StorageError("Select at least one contact for export.")
-        snapshot, data = self._session(session_id)
-        if not snapshot.records or any(issue.blocking for issue in snapshot.issues):
-            raise StorageError("Unresolved VCF integrity issues block export. The original backup is available.")
-        if snapshot.issues and not acknowledge_warnings:
-            raise StorageError("Review the VCF compatibility warnings before exporting.")
-        if selected is None:
-            records = snapshot.records
-            pieces = (data,)
-        else:
-            wanted = {_session_id(value) for value in selected}
-            records = tuple(record for record in snapshot.records if record.id in wanted)
-            if len(records) != len(wanted):
-                raise StorageError("The selection contains contacts outside this import.")
-            pieces = tuple(data[record.card.start:record.card.end] for record in records)
-        payload = b"".join(pieces)
-        vcf.verify_reimport(payload, pieces, tuple(record.card for record in records))
-        return Export(payload, tuple(record.id for record in records), _digest(payload), snapshot.issues)
+        from .working import has_edits
+
+        with _database(self.catalog, self.key, "ro") as connection:
+            connection.execute("BEGIN")
+            snapshot, data = self._verified_session(connection, session_id)
+            if has_edits(connection, snapshot.id):
+                raise StorageError("This session has edited contacts. Modified export is unavailable. Use the original backup for recovery.")
+            if not snapshot.records or any(issue.blocking for issue in snapshot.issues):
+                raise StorageError("Unresolved VCF integrity issues block export. The original backup is available.")
+            if snapshot.issues and not acknowledge_warnings:
+                raise StorageError("Review the VCF compatibility warnings before exporting.")
+            if selected is None:
+                records = snapshot.records
+                pieces = (data,)
+            else:
+                wanted = {_session_id(value) for value in selected}
+                records = tuple(record for record in snapshot.records if record.id in wanted)
+                if len(records) != len(wanted):
+                    raise StorageError("The selection contains contacts outside this import.")
+                pieces = tuple(data[record.card.start:record.card.end] for record in records)
+            payload = b"".join(pieces)
+            vcf.verify_reimport(payload, pieces, tuple(record.card for record in records))
+            return Export(payload, tuple(record.id for record in records), _digest(payload), snapshot.issues)
