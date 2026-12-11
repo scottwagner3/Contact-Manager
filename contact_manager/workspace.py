@@ -7,8 +7,9 @@ import secrets
 import unicodedata
 from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
+from hashlib import sha256
 
-from . import email_rules, history, merge_actions, name_rules, phone_rules, remaining_rules, review, working
+from . import email_rules, history, merge_actions, name_rules, phone_rules, remaining_rules, review, spreadsheet, working
 from .cleanup import Engine
 from .contact_fields import split_value, unescape
 from .storage import ImportSetup, Snapshot, Vault, validate_filename
@@ -20,6 +21,7 @@ REPEATABLE = {"TEL", "EMAIL", "ADR", "URL", "IMPP", "NOTE", "CATEGORIES", "ORG",
 MAX_DRAFT_EDITS = 200
 MAX_EDITOR_CHARS = 4096
 MAX_DETAIL_FIELDS = 500
+XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _LABEL = re.compile(r"[A-Za-z0-9-]{1,40}")
 _SEARCH_FIELDS = EDITABLE | {"RELATED"}
 
@@ -186,6 +188,7 @@ class Workspace:
         self._rows: tuple[dict, ...] = ()
         self._pairs = None
         self._draft_key = secrets.token_bytes(32)
+        self._workbook_key = hmac.digest(vault.key, b"Contact Manager XLSX authentication", "sha256")
 
     def _activate(self, state: working.State, setup: ImportSetup | None):
         self.active = ActiveSession.from_state(state, setup)
@@ -326,6 +329,57 @@ class Workspace:
                                    acknowledge_warnings=payload.get("acknowledgeWarnings") is True,
                                    expected_epoch=self._epoch(payload))
         return filename, result
+
+    def spreadsheet_download(self, payload):
+        active = self.require_active(payload.get("session"))
+        state = working.read(self.vault, active.snapshot.id)
+        if (payload.get("basis"), self._epoch(payload)) != (state.original.sha256, state.epoch):
+            raise WorkspaceError("The session changed. Refresh the spreadsheet export.", 409)
+        format_ = payload.get("format")
+        if format_ == "csv":
+            if payload.get("acknowledged") is not True:
+                raise WorkspaceError("Acknowledge the original CSV safety warning before downloading.")
+            return "original-contacts.csv", "text/csv; charset=utf-8", spreadsheet.raw_csv(state.original)
+        selected = payload.get("selected")
+        if format_ != "xlsx" or selected is not None and (not isinstance(selected, list)
+                or not all(isinstance(identifier, str) for identifier in selected)):
+            raise WorkspaceError("Choose a valid working workbook or raw original CSV export.")
+        return "working-contacts.xlsx", XLSX_TYPE, spreadsheet.workbook(self._workbook_key, state, selected)
+
+    def spreadsheet_template(self):
+        return "contact-template.xlsx", XLSX_TYPE, spreadsheet.workbook(self._workbook_key)
+
+    def spreadsheet_import(self, metadata, data, *, apply):
+        identifier = metadata.get("session")
+        if identifier is None:
+            self._require_closed()
+            state = None
+        else:
+            active = self.require_active(identifier)
+            state = working.read(self.vault, active.snapshot.id)
+        token = hmac.digest(self._draft_key, json.dumps(["spreadsheet", identifier, state.epoch if state else None,
+                            sha256(data).hexdigest()], separators=(",", ":")).encode(), "sha256").hex()
+        if apply and (metadata.get("confirmed") is not True or not isinstance(metadata.get("token"), str)
+                      or not hmac.compare_digest(metadata["token"].encode(), token.encode())):
+            raise WorkspaceError("The workbook or session changed. Keep your file and preview the workbook again.", 409)
+        parsed = spreadsheet.parse(data, self._workbook_key)
+        if not apply or state is None:
+            plan = spreadsheet.plan(parsed, self._workbook_key, state)
+            summary = plan.summary()
+        if not apply:
+            return {**summary, "token": token if plan.detail else None, "standalone": state is None}
+        if state is None:
+            if not plan.added:
+                raise WorkspaceError("Enter at least one contact in the blank template.", 422)
+            source = b"".join(plan.added)
+            return self.import_bytes("spreadsheet-contacts.vcf", source,
+                                     ImportSetup("Spreadsheet contacts", "generic", "generic", "cleanup"))
+
+        def prepare(current):
+            return spreadsheet.plan(parsed, self._workbook_key, current).update(current)
+
+        updated = working.transact(self.vault, identifier, state.original.sha256, state.epoch, "spreadsheet", prepare)
+        return self._activate(updated, active.setup)
 
     def _stage_token(self, payload):
         serialized = json.dumps({name: payload.get(name) for name in

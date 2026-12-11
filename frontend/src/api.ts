@@ -41,6 +41,12 @@ export type Field = {
 export type Detail = {id: string; revision: number; version: string; basis: string; fields: Field[]; omittedFields: number};
 export type Edit = {key: string; index: number | null; name: string; parts: string[] | null; label: string | null};
 export type Draft = {revision?: number; token?: string; edits: Edit[]; staged: boolean; warnings: {edit: number; rule: string; message: string}[]};
+export type SpreadsheetPreview = {
+  token: string | null; standalone: boolean; edited: number; added: number; deleted: number; cleared: number;
+  missing: string[]; recovered: number; cached: number;
+  rows: {row: number | null; id: string | null; contact: string; action: "edit" | "add" | "delete";
+    cells: {column: string; before: string; after: string}[]}[];
+};
 
 export const providers: Record<string, string> = {
   generic: "Generic vCard", icloud: "Apple Contacts / iCloud", google: "Google Contacts",
@@ -75,18 +81,28 @@ window.addEventListener("hashchange", () => {
 const auth = {"X-Contact-Session": access};
 let csrf = "";
 
-async function request(path: string, data?: object, signal?: AbortSignal) {
-  const response = await fetch(path, {
-    method: data === undefined ? "GET" : "POST", signal, mode: "same-origin",
-    headers: data === undefined ? auth : {...auth, "Content-Type": "application/json", "X-Contact-CSRF": csrf},
-    body: data === undefined ? undefined : JSON.stringify(data),
-  });
+async function checked(response: Response) {
   if (!response.ok) {
     if (response.status === 403) throw new Error("Open the private link printed when you started Contact Manager.");
     const error = await response.json().catch(() => null);
     throw new Error(error?.error ?? "The local server could not complete the request. Try again.");
   }
   return response;
+}
+
+async function request(path: string, data?: object, signal?: AbortSignal) {
+  return checked(await fetch(path, {
+    method: data === undefined ? "GET" : "POST", signal, mode: "same-origin",
+    headers: data === undefined ? auth : {...auth, "Content-Type": "application/json", "X-Contact-CSRF": csrf},
+    body: data === undefined ? undefined : JSON.stringify(data),
+  }));
+}
+
+async function workbookUpload(path: string, active: Active | null, file: File, token?: string) {
+  return checked(await fetch(path, {method: "POST", mode: "same-origin", body: file, headers: {
+    ...auth, "Content-Type": "application/octet-stream", "X-Contact-CSRF": csrf,
+    "X-Contact-Spreadsheet": JSON.stringify({session: active?.id ?? null, token, confirmed: !!token}),
+  }}));
 }
 
 function basis(active: Active) {
@@ -173,6 +189,19 @@ export const api = {
   async backup(active: Active) {
     const response = await request("/api/session/backup?" + new URLSearchParams({session: active.id}));
     await saveDownload(response, active.backup_name);
+  },
+  async spreadsheetTemplate() {
+    await saveDownload(await request("/api/spreadsheet/template"), "contact-template.xlsx");
+  },
+  async spreadsheetDownload(active: Active, format: "xlsx" | "csv", selected: string[] | null, acknowledged = false) {
+    const response = await request("/api/spreadsheet/download", {...basis(active), format, selected, acknowledged});
+    await saveDownload(response, format === "xlsx" ? "working-contacts.xlsx" : "original-contacts.csv");
+  },
+  async spreadsheetPreview(active: Active | null, file: File): Promise<SpreadsheetPreview> {
+    return (await workbookUpload("/api/spreadsheet/preview", active, file)).json();
+  },
+  async spreadsheetApply(active: Active | null, file: File, token: string): Promise<Active> {
+    return (await workbookUpload("/api/spreadsheet/apply", active, file, token)).json();
   },
   upload(file: File, setup: Setup, progress: (value: number | null) => void): Promise<Active> {
     return new Promise((resolve, reject) => {

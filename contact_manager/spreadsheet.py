@@ -16,9 +16,10 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.comments import Comment
 from openpyxl.styles import Font, PatternFill, Protection
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
-from . import modified_export, review, spreadsheet_io as excel, vcf, working
+from . import duplicate_rules, modified_export, review, spreadsheet_io as excel, vcf, working
 from .contact_fields import split_value, unescape
 from .storage import Record, StorageError
 
@@ -126,7 +127,7 @@ def _field_parts(prop):
     values = _parts(prop)
     if values is not None and prop.name in {"NICKNAME", "CATEGORIES"}:
         # Use the existing vCard list escaping in one text cell.
-        return [prop.text]
+        values = [prop.text]
     return values if values is None or all(_safe_display(value) == value for value in values) else None
 
 
@@ -199,6 +200,13 @@ def _issues(state, selected):
         if item["contact"] in selected:
             for affected in item["fields"]:
                 messages[item["contact"]][affected["index"]].add(f'{item["rule"]} · {item["reason"]}')
+    duplicates = duplicate_rules.detect({record.id: record.card for record in state.snapshot.records})
+    for match in duplicates.matches:
+        for contact in match.contacts:
+            if contact in selected:
+                messages[contact][-1].add(f'{", ".join(match.rules)} · {match.reason}')
+    for contact in selected.intersection(duplicates.crowded):
+        messages[contact][-1].add("R103 · Too many contacts share matching evidence. Review in Contact Manager.")
     return messages
 
 
@@ -256,6 +264,9 @@ def workbook(key, state=None, selected=None):
     sheet.protection.deleteRows = False
     sheet.protection.deleteColumns = False
     sheet.protection.selectLockedCells = False
+    labels = DataValidation(type="list", formula1='"HOME,WORK,CELL,VOICE,FAX,OTHER"', allow_blank=True,
+                            showErrorMessage=False)
+    sheet.add_data_validation(labels)
     for index, header in enumerate(headers, 1):
         _sheet_text(sheet.cell(1, index), header)
         col = sheet.column_dimensions[get_column_letter(index)]
@@ -263,6 +274,8 @@ def workbook(key, state=None, selected=None):
         col.number_format = "@"
         if header == _PROOF:
             col.hidden = True
+        if header in _COLUMNS and _COLUMNS[header][2] is None:
+            labels.add(f"{col.index}2:{col.index}{max(2, len(records) + 1)}")
     issue_map = _issues(state, {r.id for r in records}) if state is not None else {}
     color = PatternFill("solid", fgColor="FFF2B3")
     expected = []
@@ -270,7 +283,7 @@ def workbook(key, state=None, selected=None):
         values, locked, indexes = _row(record, key, signature, headers)
         comments = defaultdict(set)
         for field_index, messages in issue_map.get(record.id, {}).items():
-            for header in indexes.get(field_index, (_METADATA,)):
+            for header in indexes.get(field_index, (_ID,) if field_index == -1 else (_METADATA,)):
                 comments[header].update(messages)
         expected.append(values)
         for col, header in enumerate(headers, 1):
@@ -337,6 +350,8 @@ def _require_integrity(state):
 
 def raw_csv(snapshot):
     """Report original raw logical values and byte encodings, one property per row."""
+    if any(issue.blocking for issue in snapshot.issues):
+        raise StorageError("Unresolved input cannot be represented as complete CSV. Download the exact original vCard.")
     output = StringIO(newline="")
     writer = csv.writer(output, quoting=csv.QUOTE_ALL)
     writer.writerow(("Contact ID", "Property number", "Group", "Property", "Parameters", "Original value", "Raw value base64"))
@@ -423,6 +438,8 @@ def _edit_row(card, seen, number):
         before = _value(original, part)
         if before == text:
             continue
+        if text and not text.strip():
+            raise StorageError(f"Row {number} contains whitespace only in {header}. Clear the cell explicitly or enter a value.")
         if original and (original.parts is None or part is None and not _editable_label(original.property)):
             raise StorageError(f"Row {number} changes a protected cell in {header}. Restore its original value.")
         fields[(name, slot)][part] = text
@@ -442,10 +459,12 @@ def _edit_row(card, seen, number):
         if any(value.strip() for value in values):
             values = _read_parts(name, values)
         elif slot:
-            if (label or slot.label and label is None and not any(
-                _COLUMNS.get(header) == (name, occurrence, None) for header in seen
-            ) or any(key != "TYPE" or not val for key, val in slot.property.parameters)):
+            label_header = next((header for header in seen if _COLUMNS.get(header) == (name, occurrence, None)), None)
+            if (label or slot.label and (label_header is None or not _editable_label(slot.property))
+                    or any(key != "TYPE" or not val for key, val in slot.property.parameters)):
                 raise StorageError(f"Row {number} would discard protected or omitted label metadata. Review the field in Contact Manager.")
+            if slot.label and label is None:
+                cells.append({"column": label_header, "before": slot.label, "after": ""})
             values, label = None, None
         elif label:
             raise StorageError(f"Row {number} contains a label without its contact value.")

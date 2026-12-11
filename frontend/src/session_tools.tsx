@@ -2,7 +2,7 @@ import {useEffect, useState} from "react";
 import {api, errorMessage, type Active, type Duplicate, type DuplicatePage, type HistoryDetail,
   type HistoryPage, type List, type MergePreview, type PropertyPreview} from "./api";
 
-function Pager({page, total, size, update, busy}: {
+export function Pager({page, total, size, update, busy}: {
   page: number; total: number; size: number; update: (value: number) => void; busy: boolean;
 }) {
   if (total <= size) return null;
@@ -151,7 +151,7 @@ function PairEditor({pair, active, hasDrafts, saved, refresh, cancel}: {
 }
 
 const kinds: Record<string, string> = {manual: "Manual edit", review: "Review decision", merge: "Merge",
-  undo: "Undo", restore_contact: "Contact restore", restore_session: "Session restore"};
+  spreadsheet: "Spreadsheet import", undo: "Undo", restore_contact: "Contact restore", restore_session: "Session restore"};
 
 export function History({active, contact, busy, undo, restore}: {
   active: Active; contact: string; busy: boolean; undo: () => void; restore: () => void;
@@ -241,6 +241,38 @@ export function History({active, contact, busy, undo, restore}: {
   </section>;
 }
 
+export function ExportSelection({active, selected, setSelected, busy, onError}: {
+  active: Active; selected: Set<string>; setSelected: (ids: Set<string>) => void; busy: boolean;
+  onError: (message: string) => void;
+}) {
+  const [contacts, setContacts] = useState<List | null>(null);
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  useEffect(() => {
+    const controller = new AbortController();
+    setContacts(null);
+    const timer = window.setTimeout(() => {
+      api.contacts({session: active.id, search, page: String(page)}, controller.signal)
+        .then(setContacts).catch(failure => {if (!controller.signal.aborted) onError(errorMessage(failure));});
+    }, search ? 180 : 0);
+    return () => {window.clearTimeout(timer); controller.abort();};
+  }, [active.id, active.epoch, search, page, onError]);
+
+  return <div>
+    <label className="field">Search export contacts<input type="search" value={search} maxLength={200}
+      onChange={event => {setSearch(event.target.value); setPage(1);}}/></label>
+    <p>{selected.size} selected</p>
+    <ul className="sessions">{contacts?.contacts.map(contact => <li key={contact.id}>
+      <label><input type="checkbox" checked={selected.has(contact.id)} onChange={event => {
+        const next = new Set(selected);
+        if (event.target.checked) next.add(contact.id); else next.delete(contact.id);
+        setSelected(next);
+      }}/> {contact.name}</label>
+    </li>)}</ul>
+    {contacts && <Pager page={page} size={contacts.pageSize} total={contacts.total} update={setPage} busy={busy}/>}
+  </div>;
+}
+
 export function ExportContacts({active, refresh}: {active: Active; refresh: () => Promise<void>}) {
   const [scope, setScope] = useState("all");
   const [filename, setFilename] = useState(() => active.filename.replace(/\.(vcf|vcard)$/i, "").slice(0, 230) + "-contacts.vcf");
@@ -249,22 +281,6 @@ export function ExportContacts({active, refresh}: {active: Active; refresh: () =
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<{count: number; hash: string | null} | null>(null);
-  const [contacts, setContacts] = useState<List | null>(null);
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    if (scope === "selected") {
-      setContacts(null);
-      const timer = window.setTimeout(() => {
-        api.contacts({session: active.id, search, page: String(page)}, controller.signal)
-          .then(setContacts).catch(failure => {if (!controller.signal.aborted) setError(errorMessage(failure));});
-      }, search ? 180 : 0);
-      return () => {window.clearTimeout(timer); controller.abort();};
-    }
-    return () => controller.abort();
-  }, [active.id, active.epoch, scope, search, page]);
 
   async function download() {
     setBusy(true);
@@ -286,19 +302,8 @@ export function ExportContacts({active, refresh}: {active: Active; refresh: () =
       onChange={event => {setScope(event.target.value); setError("");}}>
       <option value="all">All active contacts</option><option value="selected">Selected contacts</option>
     </select></label>
-    {scope === "selected" && <div>
-      <label className="field">Search export contacts<input type="search" value={search} maxLength={200}
-        onChange={event => {setSearch(event.target.value); setPage(1);}}/></label>
-      <p>{selected.size} selected</p>
-      <ul className="sessions">{contacts?.contacts.map(contact => <li key={contact.id}>
-        <label><input type="checkbox" checked={selected.has(contact.id)} onChange={event => {
-          const next = new Set(selected);
-          if (event.target.checked) next.add(contact.id); else next.delete(contact.id);
-          setSelected(next);
-        }}/> {contact.name}</label>
-      </li>)}</ul>
-      {contacts && <Pager page={page} size={contacts.pageSize} total={contacts.total} update={setPage} busy={busy}/>}
-    </div>}
+    {scope === "selected" && <ExportSelection key={active.epoch} active={active} selected={selected}
+      setSelected={setSelected} busy={busy} onError={setError}/>}
     <label className="field">Export filename<input value={filename} maxLength={255}
       onChange={event => setFilename(event.target.value)}/></label>
     {active.issues.length > 0 && !blocked && <label className="review-choice">
@@ -309,7 +314,7 @@ export function ExportContacts({active, refresh}: {active: Active; refresh: () =
       disabled={busy || blocked || scope === "selected" && !selected.size || !filename.trim() || !!active.issues.length && !warnings}
       onClick={download}>{busy ? "Verifying export…" : "Verify and download"}</button>
     {error && <div role="alert" className="notice error">{error} <button className="plain" onClick={async () => {
-      await refresh(); setSelected(new Set()); setPage(1);
+      await refresh(); setSelected(new Set());
     }}>Refresh session</button></div>}
     {result && <div role="status" className="notice success">
       Verified and downloaded {result.count} {result.count === 1 ? "contact" : "contacts"}. <span>SHA-256 {result.hash}</span>

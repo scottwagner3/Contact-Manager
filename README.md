@@ -75,6 +75,16 @@ Use **Change history** to search and filter changesets, inspect before-and-after
 
 Use **Export vCard** to choose all active contacts or a nonempty selection. The app independently reimports the proposed bytes and compares the intended working records, including values, metadata, custom properties and attachments. Unsupported legacy syntax or any failed comparison blocks the download. **Download original** always recovers the separately verified backup bytes; an edited export contains saved changes and excludes retired merge sources.
 
+### Edit in Excel
+
+Open **Excel and CSV** and download a working XLSX for all active contacts or a selection. The Contacts table displays saved values as text and highlights detected issues. The Instructions worksheet explains the recognized headers, protected columns and repeated fields. You can reorder rows and recognized columns. Keep **Contact ID** and the hidden **Row proof** column with each row. Excel may require **Review → Unprotect Sheet** before sorting or rearranging the table. Save the edited file as a plain `.xlsx`.
+
+Choose **Preview workbook changes** and review before-and-after values, additions, cleared cells and deletions. A missing editable column preserves existing values. Deleting a row affects only contacts included in that workbook. If the file is stale, keep your edited copy, download the current working workbook and carry over the changes you still intend to make. Apply the entire preview with explicit approval. The app saves one encrypted changeset, reruns cleanup, and allows undo through Change history. Attachments, linked properties and unsupported metadata stay in the vault.
+
+Use the blank template to add contacts to a working session or start a new one. A new session made from the template has a verified vCard backup generated from the approved rows. It has no source vCard attachments or metadata. The app reads plain text and supported cached text results without executing formulas. If a cell is rejected, paste its intended value as text and re-enter any leading zeros lost by the spreadsheet editor.
+
+**Raw original CSV** reports original vCard properties and their uncleaned values. It retains literal formula-like values, so import every column as text or view the file in a text editor. XLSX and CSV exports are plaintext. Use **Download original** for exact vCard bytes.
+
 ## Run the tests
 
 Build the frontend first. From the repository root, create a Python virtual environment and activate it (`source .venv/bin/activate` on macOS/Linux or `.venv\Scripts\Activate.ps1` in Windows PowerShell).

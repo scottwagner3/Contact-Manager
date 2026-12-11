@@ -52,3 +52,15 @@ The contact CLI works offline after installation. The build tool requires a nati
 Adopted `phonenumbers==9.0.45`, the current PyPI release inspected for this batch. It is the Apache-2.0 Python port of Google's libphonenumber and declares no runtime dependencies. The platform-independent wheel was SHA-256 verified against the pinned lock before installation. The wheel includes its license and generated national numbering-plan metadata. Retain the notice with redistributed artifacts. The scan uses bundled metadata through parsing, region/type validation, formatting, and keypad conversion. These operations require no network access and do not establish reachability or ownership. PyPI and the full pinned `pip-audit` run reported no known advisories. [PyPI release](https://pypi.org/project/phonenumbers/9.0.45/) · [Source and license](https://github.com/daviddrysdale/python-phonenumbers)
 
 Email and postal rules use the Python standard library. Postal formatting implements a limited local subset of the Canadian and US addressing conventions, with syntax checks and Canadian provincial prefix consistency. There is no external postal dataset or lookup. [Canada Post addressing standards](https://www.canadapost-postescanada.ca/cpc/en/support/articles/addressing-guidelines/civic-address.page) · [USPS Publication 28](https://pe.usps.com/text/pub28/welcome.htm)
+
+## Milestone 5 spreadsheet processing
+
+| Pin | License and role |
+| --- | --- |
+| `openpyxl==3.1.5` | MIT. Writes literal text cells, Excel tables, protection and comments. Application imports do not call `openpyxl.load_workbook` on uploaded files. The hash-pinned wheel includes its license. [PyPI release](https://pypi.org/project/openpyxl/3.1.5/) |
+| `et-xmlfile==2.0.0` | MIT, with PSFL notices for ElementTree-derived portions. Transitive XML writer used by openpyxl. The wheel ships both notices. [PyPI release](https://pypi.org/project/et-xmlfile/2.0.0/) |
+| `defusedxml==0.7.1` | PSFL. Parses the limited set of OOXML data parts and rejects DTDs, entities and external references. The wheel includes its license. [PyPI release](https://pypi.org/project/defusedxml/0.7.1/) |
+
+All three platform-independent wheel hashes were checked during installation. `pip-audit` 2.10.1 over the complete hash-pinned storage requirements reported no known advisories. The npm lockfile audit reported zero vulnerabilities. Keep the bundled notices when distributing the app.
+
+The application checks ZIP entry names, compression, sizes and relationships before reading bounded worksheet XML from memory. The independent reader verifies generated workbooks and accepts compatible worksheets, shared strings and supported cached text only. It does not evaluate formulas, resolve links or read embedded attachments. Raw CSV uses the standard-library CSV writer and retains literal original values behind an explicit unsafe-opening warning. The checks apply to the pinned versions and the supported workbook format.

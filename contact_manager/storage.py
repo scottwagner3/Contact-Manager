@@ -391,7 +391,7 @@ class Vault:
                 wanted = {_session_id(value) for value in selected}
                 records = tuple(record for record in snapshot.records if record.id in wanted)
                 if len(records) != len(wanted):
-                    raise StorageError("The selection includes contacts outside the active working records.")
+                    raise StorageError("The selection contains contacts outside this import or absent from the active working records.")
             if state.modified:
                 payload = modified_export.render(data, original.records, records)
                 issues = vcf.inspect(payload).issues
