@@ -138,7 +138,8 @@ class WorkspaceHTTPTests(unittest.TestCase):
         self.assertEqual(self.post("/api/contact/validate", {**payload, "basis": "stale"})[0], 409)
         uid = next(field for field in details["fields"] if field["name"] == "UID")
         bad_edit = {"index": uid["index"], "name": "UID", "parts": ["replacement"], "label": None}
-        self.assertEqual(self.post("/api/contact/validate", {**payload, "edits": [bad_edit]})[0], 422)
+        status, result = self.post("/api/contact/validate", {**payload, "edits": [bad_edit]})
+        self.assertEqual(status, 422, result)
         linked = next(field for field in details["fields"] if field["group"] and field["name"] == "TEL")
         removal = {"index": linked["index"], "name": "TEL", "parts": None, "label": None}
         self.assertEqual(self.post("/api/contact/validate", {**payload, "edits": [removal]})[0], 422)

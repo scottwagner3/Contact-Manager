@@ -263,4 +263,18 @@ Registered one shared set of cleanup rules for the CLI and the workspace. The wo
 
 Staged editor payloads are bound to the exact contact revision, fields and values by a per-launch token. The save transaction validates them again against the current working record. Grouped fields and unresolved metadata stay protected. Cleanup-only and combined sessions can review and edit; migration-only retains staging for inspection, bypasses the cleanup engine, and keeps saved records original. Existing exact backup download remains separate from the edited-export gate.
 
-Added authenticated integration cases for approval, decline/skip, reopen, pairwise overlap protection, note retention, revision checks, and migration-only bypass. The tests exercise the existing loopback, session token, exact origin and CSRF defenses on the new mutation routes.
+Added authenticated integration cases for approval, decline/skip, reopen, overlapping suggestion protection, note retention, revision checks, and migration-only bypass. The tests exercise the existing loopback, session token, exact origin and CSRF defenses on the new mutation routes.
+
+### Checkpoint 3 · graphical review and validation
+
+The dashboard shows categorized pending and skipped findings plus approval and rejection counts. The review queue filters by contact, category, rule or status. Rows show original and proposed values, explanations, confidence, and the available decisions. The editor highlights affected fields and maintains a clear distinction between an in-tab draft and a saved working contact. Both the dashboard and review queue offer sequential undo. Confirmed saves, approvals, rejections, skips and undo survive reopening the session.
+
+| Requirements | 4B coverage and limits |
+| --- | --- |
+| F004–F006, F008–F010, F012, F021, F023, F027 | Verified original inside write transactions, per-contact revisions, atomic encrypted working changes and decisions, append-only before/after records, and sequential inverse changesets. General history browser, record/session restoration commands and dependency management for interactive merging remain for 4C. |
+| F061–F068, F070–F074, F083 | Shared default rules analyze verified cleanup and combined imports. Review counts and categories, original/proposed values, individual decisions, eligible bulk actions, and review of impacted fields are available. Automatic-mode candidates require explicit approval in this batch. The queue refreshes after each action. Advanced rule controls and permanent preference learning are outside 4B. |
+| F013, F017, F028, F075–F079 | Checkout supports cleanup-only, combined and migration-only choices. Migration bypasses cleanup and preserves the original path. Safe supported properties can be saved through the staged editor. UID, grouped and unsupported metadata stay protected. Edited-session exports are gated until independent validation is available. |
+
+The synthetic Chromium flow verifies approval, skip and reject filters, drafting and saving, exact original download, encrypted session reopen and sequential undo. The local Python suite ran 134 tests with 133 passes and the expected Linux native credential-store skip. The frontend type check and build passed. Cross-platform verification is tracked in the review PR.
+
+Interactive duplicate merges, full filtering and inspection of history, independent modified-export validation, Excel, provider-adapter verification, Apple Silicon and broader browser accessibility validation remain outstanding. The implementation adds no application dependency.

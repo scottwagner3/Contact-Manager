@@ -219,3 +219,32 @@ tbody tr:hover, tbody .selected { background: var(--hover); }
   .table-scroll th { min-width: 8.5rem; }
   .table-scroll td { min-width: 9rem; }
 }
+
+.review-summary { margin-top: 1rem; }
+.review-summary-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .75rem; }
+.review-summary-heading h2 { margin-bottom: .2rem; }
+.review-numbers { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); margin: .8rem 0; gap: .6rem; }
+.review-numbers > div { border: 1px solid var(--line); border-radius: .55rem; padding: .55rem .75rem; background: var(--canvas); }
+.review-numbers dt { color: var(--muted); font-size: .82rem; text-transform: capitalize; }
+.review-numbers dd { margin: 0; font-weight: 700; font-size: 1.3rem; }
+.review-categories { display: flex; flex-wrap: wrap; gap: .45rem; }
+.review-categories span { color: var(--muted); margin-inline-start: .4rem; }
+.review-panel { padding: clamp(.8rem,2vw,1.25rem); }
+.review-filters { display: grid; grid-template-columns: minmax(0,1.3fr) repeat(3,minmax(0,1fr)); gap: .6rem; margin: .8rem 0; }
+.review-item { padding: 1rem 0; border-top: 1px solid var(--line); }
+.review-item-head { display: flex; flex-wrap: wrap; align-items: start; gap: .6rem; margin-bottom: .45rem; }
+.review-item-head > :first-child { flex: 1; }
+.review-select, .review-choice { display: flex; align-items: center; gap: .4rem; font-size: .86rem; font-weight: 620; }
+.review-choice { margin-top: .65rem; }
+.review-values, .review-context { display: grid; gap: .45rem; margin-top: .6rem; }
+.review-value { padding: .6rem; border: 1px solid var(--line); border-radius: .5rem; }
+.review-value dl, .review-context { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .6rem; }
+.review-item dt { color: var(--muted); font-size: .8rem; }
+.review-item dd { white-space: pre-wrap; margin: .15rem 0 0; }
+.review-item dd small { display: block; color: var(--muted); }
+.review-bulk { padding: .5rem; background: var(--canvas); border-radius: .45rem; margin-bottom: .7rem; }
+.affected-field { border-color: var(--focus); background: var(--good-bg); }
+.contact-drawer > .secondary { margin-bottom: .5rem; }
+@media (max-width: 620px) {
+  .review-filters, .review-numbers { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}

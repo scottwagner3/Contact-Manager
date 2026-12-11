@@ -11,8 +11,8 @@ const {chromium} = require("playwright");
 const fixture = Buffer.from([
   "BEGIN:VCARD", "VERSION:4.0", "N:North;Avery;;;", "FN:Avery North",
   "item1.TEL;VALUE=uri;TYPE=work:tel:+13065550123", "item1.X-ABLABEL:Dispatch",
-  "EMAIL:avery@example.invalid", "ADR:;Unit 3;12 Example Way;Regina;SK;S4P 1A1;CA",
-  "NOTE:synthetic lookup flag", "X-SYNTHETIC:<script>synthetic value</script>", "UID:synthetic-uid",
+  "TEL;VALUE=uri:tel:+13065550151", "EMAIL:avery@EXAMPLE.INVALID", "ADR:;Unit 3;12 Example Way;Regina;SK;S4P 1A1;CA",
+  "NOTE:synthetic lookup flag   ", "X-SYNTHETIC:<script>synthetic value</script>", "UID:synthetic-uid",
   "END:VCARD", "BEGIN:VCARD", "VERSION:4.0", "FN:Cedar Synthetic Ltd.", "KIND:org",
   "ORG:Cedar Synthetic Ltd.;Logistics", "END:VCARD", "",
 ].join("\r\n"));
@@ -38,7 +38,7 @@ with TemporaryDirectory(prefix="contact-manager-browser-") as directory:
             pass
 `;
 
-test("import, browse, stage and recover a synthetic original in Chromium", {timeout: 45000}, async () => {
+test("import, review, save, reopen and undo in Chromium", {timeout: 45000}, async () => {
   const server = spawn(process.env.CONTACT_MANAGER_PYTHON || "python", ["-c", serverCode], {stdio: ["ignore", "pipe", "inherit"]});
   const lines = createInterface({input: server.stdout});
   let browser;
@@ -69,6 +69,7 @@ test("import, browse, stage and recover a synthetic original in Chromium", {time
     assert.equal(new URL(page.url()).hash, "");
     await page.getByRole("button", {name: "New import"}).click();
     await page.getByLabel("Source", {exact: true}).selectOption("icloud");
+    await page.getByLabel("Workflow").selectOption("combined");
     await page.getByRole("button", {name: "Continue to file"}).click();
     await page.getByLabel("vCard file").setInputFiles({name: "wrong.txt", mimeType: "text/plain", buffer: fixture});
     await page.getByRole("alert").filter({hasText: ".vcf"}).waitFor();
@@ -77,6 +78,25 @@ test("import, browse, stage and recover a synthetic original in Chromium", {time
     await page.getByRole("button", {name: "Review import"}).click();
     await page.getByRole("button", {name: "Import and verify"}).click();
     await page.getByText("Import finished. The original backup was verified.").waitFor();
+    await page.getByRole("button", {name: "Review findings"}).click();
+    await page.getByLabel("Category", {exact: true}).selectOption("Email");
+    const reviewRow = page.getByRole("article").filter({hasText: "R027"});
+    await reviewRow.getByText("avery@EXAMPLE.INVALID", {exact: true}).waitFor();
+    await reviewRow.getByText("avery@example.invalid", {exact: true}).waitFor();
+    await reviewRow.getByRole("button", {name: "Approve", exact: true}).click();
+    await page.getByText("Changes saved and findings rechecked.").waitFor();
+    await page.getByLabel("Status", {exact: true}).selectOption("accepted");
+    await reviewRow.getByText("accepted", {exact: true}).waitFor();
+    await page.getByLabel("Category", {exact: true}).selectOption("");
+    await page.getByLabel("Status", {exact: true}).selectOption("pending");
+    const note = page.getByRole("article").filter({hasText: "R123"});
+    await note.getByRole("button", {name: "Skip", exact: true}).click();
+    await page.getByLabel("Status", {exact: true}).selectOption("skipped");
+    await note.getByText("skipped", {exact: true}).waitFor();
+    await note.getByRole("button", {name: "Reject", exact: true}).click();
+    await page.getByLabel("Status", {exact: true}).selectOption("rejected");
+    await note.getByText("rejected", {exact: true}).waitFor();
+    await page.getByRole("button", {name: "Dashboard"}).click();
     await page.getByRole("button", {name: "Browse contacts"}).click();
     await page.getByLabel("Filter", {exact: true}).selectOption("business");
     await page.getByRole("button", {name: "Cedar Synthetic Ltd."}).waitFor();
@@ -86,7 +106,7 @@ test("import, browse, stage and recover a synthetic original in Chromium", {time
     await page.getByRole("button", {name: "Avery North"}).click();
     const editor = page.getByRole("complementary", {name: "Contact details"});
     await editor.getByLabel("Display name").waitFor();
-    assert.equal(await editor.getByLabel("Phone", {exact: true}).inputValue(), "tel:+13065550123");
+    assert.equal(await editor.getByLabel("Phone", {exact: true}).inputValue(), "tel:+13065550151");
     await editor.getByText("Original metadata").click();
     assert.match(await editor.getByText("<script>synthetic value</script>", {exact: true}).textContent(), /<script>/);
     await editor.getByLabel("Display name").fill("Avery Synthetic Draft");
@@ -96,17 +116,29 @@ test("import, browse, stage and recover a synthetic original in Chromium", {time
     await editor.getByRole("button", {name: "Stage changes"}).click();
     await editor.getByText("Staged locally", {exact: true}).waitFor();
     await editor.getByText("Review these draft values").waitFor();
+    await editor.getByLabel("Email", {exact: true}).last().fill("extra@example.invalid");
+    await editor.getByRole("button", {name: "Stage changes"}).click();
+    await editor.getByRole("button", {name: "Save changes"}).waitFor();
+    page.once("dialog", dialog => dialog.accept());
+    await editor.getByRole("button", {name: "Save changes"}).click();
+    await page.getByText("Contact saved and findings rechecked.").waitFor();
     await page.getByRole("button", {name: "Dashboard"}).click();
     const downloadEvent = page.waitForEvent("download");
     await page.getByRole("button", {name: "Download original"}).click();
     const download = await downloadEvent;
     assert.deepEqual(await readFile(await download.path()), fixture);
-    page.once("dialog", dialog => dialog.accept());
-    await page.getByRole("button", {name: "Close session…"}).click();
+    await page.getByRole("button", {name: "Close session", exact: true}).click();
     await page.getByRole("button", {name: "Open", exact: true}).click();
     await page.getByRole("button", {name: "Browse contacts"}).click();
-    await page.getByRole("button", {name: "Avery North"}).click();
-    await editor.getByText("Saved original", {exact: true}).waitFor();
+    await page.getByRole("button", {name: "Avery Synthetic Draft", exact: true}).click();
+    await editor.getByText("Saved working contact", {exact: true}).waitFor();
+    assert.equal(await editor.getByLabel("Display name").inputValue(), "Avery Synthetic Draft");
+    await page.getByRole("button", {name: "Dashboard"}).click();
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", {name: "Undo last action"}).click();
+    await page.getByText("The last action was undone and findings were rechecked.").waitFor();
+    await page.getByRole("button", {name: "Browse contacts"}).click();
+    await page.getByRole("button", {name: "Avery North", exact: true}).click();
     assert.equal(await editor.getByLabel("Display name").inputValue(), "Avery North");
     await page.getByLabel("Appearance").selectOption("dark");
     assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");

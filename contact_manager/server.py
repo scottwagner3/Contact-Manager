@@ -124,7 +124,9 @@ class LocalHandler(BaseHTTPRequestHandler):
             self._json({"error": "Start Contact Manager with an unlocked vault to work with contacts."}, 503)
             return
         lock = self.server.workspace_lock
-        if not lock.acquire(blocking=False):
+        # A response can reach the browser just before the preceding handler
+        # exits. Let follow-up requests pass that short handoff.
+        if not lock.acquire(timeout=1):
             self._json({"error": "The workspace is busy. Wait for the current operation to finish and try again."}, 409)
             return
         try:
