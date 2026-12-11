@@ -1,18 +1,20 @@
 """Read-only contact projections and draft validation over a verified vault session."""
 
+import hmac
+import json
 import re
+import secrets
 import unicodedata
 from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 
-from . import email_rules, name_rules, phone_rules, remaining_rules
+from . import email_rules, name_rules, phone_rules, remaining_rules, review, working
 from .cleanup import Engine
 from .contact_fields import split_value, unescape
 from .storage import ImportSetup, Snapshot, Vault
 from .vcf import Card, Property
 
-EDITABLE = frozenset({"FN", "N", "NICKNAME", "ORG", "TITLE", "ROLE", "TEL", "EMAIL",
-                      "ADR", "URL", "BDAY", "ANNIVERSARY", "IMPP", "NOTE", "CATEGORIES"})
+EDITABLE = working.EDITABLE
 PARTS = {"N": 5, "ADR": 7, "ORG": None}
 REPEATABLE = {"TEL", "EMAIL", "ADR", "URL", "IMPP", "NOTE", "CATEGORIES", "ORG", "TITLE", "ROLE"}
 MAX_DRAFT_EDITS = 200
@@ -41,7 +43,7 @@ def _escaped(value: str) -> str:
 
 
 def _parts(prop: Property) -> list[str] | None:
-    if prop.text is None or len(prop.text) > MAX_EDITOR_CHARS or prop.name not in EDITABLE:
+    if working._protected(prop) or prop.text is None or len(prop.text) > MAX_EDITOR_CHARS:
         return None
     # Legacy encoding and explicitly typed/grouped properties can carry
     # serialization requirements which the editor must preserve.
@@ -115,15 +117,17 @@ class ActiveSession:
     cards: dict[str, Card]
     summaries: tuple[dict, ...]
     search_values: dict[str, tuple[str, ...]]
+    state: working.State
 
     @classmethod
-    def from_snapshot(cls, snapshot: Snapshot, setup: ImportSetup | None):
+    def from_state(cls, state: working.State, setup: ImportSetup | None):
+        snapshot = state.snapshot
         cards = {record.id: record.card for record in snapshot.records}
         summaries = tuple(_summary(identifier, card) for identifier, card in cards.items())
         keywords = {identifier: tuple(_searchable(prop.text) for prop in card.properties
                                       if prop.name in _SEARCH_FIELDS and prop.text)
                     for identifier, card in cards.items()}
-        return cls(snapshot, setup, cards, summaries, keywords)
+        return cls(snapshot, setup, cards, summaries, keywords, state)
 
     def public(self) -> dict:
         snapshot = self.snapshot
@@ -131,7 +135,9 @@ class ActiveSession:
                 "name": self.setup.name if self.setup else snapshot.filename,
                 "imported_at": snapshot.imported_at, "contacts": len(self.cards),
                 "issues": [asdict(issue) for issue in snapshot.issues], "backup_name": snapshot.backup_name,
-                "setup": asdict(self.setup) if self.setup else None}
+                "setup": asdict(self.setup) if self.setup else None,
+                "epoch": self.state.epoch, "modified": self.state.modified, "undoAvailable": self.state.undo_available,
+                "migrationOnly": self.state.migration_only}
 
     def get_card(self, identifier) -> Card:
         card = self.cards.get(identifier) if isinstance(identifier, str) else None
@@ -143,6 +149,7 @@ class ActiveSession:
         card = self.get_card(identifier)
         linked = _linked_labels(card)
         return {"id": identifier, "version": card.version, "basis": self.snapshot.sha256,
+                "revision": self.state.revisions.get(identifier, 0),
                 "fields": [_field(i, prop, linked) for i, prop in enumerate(card.properties[:MAX_DETAIL_FIELDS])],
                 "omittedFields": max(0, len(card.properties) - MAX_DETAIL_FIELDS)}
 
@@ -176,10 +183,23 @@ class Workspace:
     def __init__(self, vault: Vault):
         self.vault = vault
         self.active: ActiveSession | None = None
+        self._rows: tuple[dict, ...] = ()
+        self._draft_key = secrets.token_bytes(32)
+
+    def _activate(self, state: working.State, setup: ImportSetup | None):
+        self.active = ActiveSession.from_state(state, setup)
+        self._rows = review.available(state, review.candidates(state))
+        return self.public()
+
+    def public(self):
+        return {**self.active.public(), "review": review.counts(self._rows)} if self.active else None
 
     def home(self) -> dict:
-        return {"active": self.active.public() if self.active else None,
-                "sessions": [asdict(saved) for saved in self.vault.sessions()]}
+        if self.active:
+            state = working.read(self.vault, self.active.snapshot.id)
+            if state.epoch != self.active.state.epoch:
+                self._activate(state, self.active.setup)
+        return {"active": self.public(), "sessions": [asdict(saved) for saved in self.vault.sessions()]}
 
     def require_active(self, identifier) -> ActiveSession:
         if not self.active or identifier != self.active.snapshot.id:
@@ -195,18 +215,51 @@ class Workspace:
         saved = next((item for item in self.vault.sessions() if item.id == identifier), None)
         if saved is None:
             raise WorkspaceError("That saved session could not be found.", 404)
-        self.active = ActiveSession.from_snapshot(self.vault.inspect(saved.id), saved.setup)
-        return self.active.public()
+        return self._activate(working.read(self.vault, saved.id), saved.setup)
 
     def import_bytes(self, filename: str, data: bytes, setup: ImportSetup):
         self._require_closed()
-        self.active = ActiveSession.from_snapshot(self.vault.import_bytes(filename, data, setup=setup), setup)
-        return self.active.public()
+        snapshot = self.vault.import_bytes(filename, data, setup=setup)
+        state = working.State(snapshot, snapshot, {}, {}, {}, 0, False, False, setup.intent == "migration")
+        return self._activate(state, setup)
 
     def close(self, identifier):
         self.require_active(identifier)
         self.active = None
+        self._rows = ()
         return {"closed": True}
+
+    def review_page(self, active, filters):
+        result = review.page(self._rows, filters)
+        names = {row["id"]: row["name"] for row in active.summaries}
+        # Names are projected at request time and never enter the decision fingerprint.
+        result["rows"] = [{**row, "contactName": names.get(row["contact"], "Contact")} for row in result["rows"]]
+        return result
+
+    @staticmethod
+    def _epoch(payload):
+        epoch = payload.get("epoch")
+        if type(epoch) is not int or epoch < 0:
+            raise WorkspaceError("Refresh the session revision before applying this action.", 409)
+        return epoch
+
+    def decide(self, payload):
+        active = self.require_active(payload.get("session"))
+        state = working.transact(self.vault, active.snapshot.id, payload.get("basis"), self._epoch(payload),
+                                 "review", lambda state: review.update(
+                                     state, payload.get("ids"), payload.get("status"), payload.get("choice"),
+                                     payload.get("revisions")))
+        return self._activate(state, active.setup)
+
+    def undo(self, payload):
+        active = self.require_active(payload.get("session"))
+        state = working.undo(self.vault, active.snapshot.id, payload.get("basis"), self._epoch(payload))
+        return self._activate(state, active.setup)
+
+    def _stage_token(self, payload):
+        serialized = json.dumps({name: payload.get(name) for name in
+                                 ("session", "basis", "contact", "revision", "edits")}, sort_keys=True)
+        return hmac.digest(self._draft_key, serialized.encode(), "sha256").hex()
 
     def validate_draft(self, payload: dict):
         active = self.require_active(payload.get("session"))
@@ -214,17 +267,43 @@ class Workspace:
             raise WorkspaceError("The verified source changed. Reopen the contact and review the draft.", 409)
         if any(issue.blocking for issue in active.snapshot.issues):
             raise WorkspaceError("Import integrity issues must be resolved before staging edits.", 409)
-        card = active.get_card(payload.get("contact"))
+        identifier = payload.get("contact")
+        card = active.get_card(identifier)
+        revision = payload.get("revision")
+        if revision is not None and (type(revision) is not int or revision != active.state.revisions.get(identifier, 0)):
+            raise WorkspaceError("The contact changed. Reopen it and review the current values.", 409)
         edited, targets = _validated_preview(card, payload.get("edits"))
         warnings = []
-        if not active.setup or active.setup.intent == "cleanup":
+        if not active.state.migration_only:
             for finding in _checks().scan(edited):
                 for field in finding.evidence.fields:
                     if field.index in targets:
                         warnings.append({"edit": targets[field.index], "rule": finding.rule_id,
                                          "message": finding.evidence.reason})
                         break
-        return {"state": "staged", "warnings": warnings}
+        result = {"state": "staged", "warnings": warnings}
+        if revision is not None and not active.state.migration_only:
+            result["token"] = self._stage_token(payload)
+        return result
+
+    def save_draft(self, payload):
+        active = self.require_active(payload.get("session"))
+        contact = payload.get("contact")
+        active.get_card(contact)
+        revision, token = payload.get("revision"), payload.get("token")
+        if (type(revision) is not int or not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token)
+                or not hmac.compare_digest(token, self._stage_token(payload))):
+            raise WorkspaceError("Stage the current draft before saving it.", 409)
+
+        def prepare(state):
+            card = next((record.card for record in state.snapshot.records if record.id == contact), None)
+            if card is None or state.revisions.get(contact, 0) != revision:
+                raise WorkspaceError("The contact changed. Reopen it and review the current values.", 409)
+            edited, _ = _validated_preview(card, payload.get("edits"))
+            return working.Update({contact: edited}, {}, {contact: revision})
+
+        state = working.transact(self.vault, active.snapshot.id, payload.get("basis"), None, "manual", prepare)
+        return self._activate(state, active.setup)
 
 
 @lru_cache(maxsize=1)

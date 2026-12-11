@@ -6,11 +6,12 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from . import (address_rules, email_rules, keys, merge_planning, organization_rules,
-               phone_rules, remaining_rules, repeated_fields, vcf)
+from . import address_rules, keys, merge_planning, phone_rules, vcf
 from .cleanup import CleanupError, Engine, Mode
-from .name_rules import NameOrder, build_rules
+from .name_rules import NameOrder
+from .rule_set import rules as cleanup_rules
 from .storage import Snapshot, StorageError, Vault, write_download
+from .working import read as read_work
 
 
 def _mode_override(value: str) -> tuple[str, Mode]:
@@ -158,19 +159,16 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "scan":
             if args.show_values and not sys.stdout.isatty():
                 raise CleanupError("Show contact values only in a private terminal.")
-            rules = (
-                *build_rules(args.name_order),
-                *phone_rules.build_rules(args.phone_format, args.phone_region),
-                *email_rules.build_rules(),
-                *address_rules.build_rules(args.region_style, args.street_style),
-                *organization_rules.build_rules(),
-                *remaining_rules.build_rules(),
-                *repeated_fields.build_rules(),
-            )
+            state = read_work(vault, args.session)
+            if state.migration_only:
+                raise CleanupError("Migration-only sessions bypass cleanup.")
+            rules = cleanup_rules(name_order=args.name_order, phone_format=args.phone_format,
+                                  phone_region=args.phone_region, region_style=args.region_style,
+                                  street_style=args.street_style)
             modes = dict(args.mode)
             pair_modes = {rule: modes.pop(rule) for rule in merge_planning.MATCH_MODES if rule in modes}
             engine = Engine(rules, modes)
-            _scan(vault.inspect(args.session), engine, args.show_values, pair_modes)
+            _scan(state.snapshot, engine, args.show_values, pair_modes)
         elif args.command == "list-backups":
             print(json.dumps(vault.backup_ids()))
         elif args.command == "backup":

@@ -44,8 +44,9 @@ def _json(value) -> str:
 
 def _protected(prop: vcf.Property) -> bool:
     return (prop.name not in EDITABLE or bool(prop.group) or prop.text is None
-            or any(key in {"ENCODING", "CHARSET", "ALTID", "PID", "LANGUAGE", "LABEL", "X-ABLABEL"}
-                   for key, _ in prop.parameters))
+            or any(key not in {"TYPE", "PREF", "VALUE"}
+                   and not (not value and key in {"HOME", "WORK", "VOICE", "CELL", "FAX"})
+                   for key, value in prop.parameters))
 
 
 def _check_card(original: vcf.Card, card: vcf.Card):
