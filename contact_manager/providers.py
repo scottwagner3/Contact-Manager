@@ -68,6 +68,13 @@ def _family(provider):
     return "outlook" if provider.startswith("outlook-") else provider
 
 
+_CARD_MARKER_ISSUES = frozenset({"nested-or-unclosed-record", "unclosed-record", "record-count-limit", "missing-version",
+                                "duplicate-version", "unsupported-version", "misplaced-version", "invalid-component",
+                                "invalid-property", "invalid-parameter", "invalid-binary-value", "ambiguous-encoding",
+                                "invalid-quoted-printable", "unsupported-encoding", "missing-required-property",
+                                "orphan-continuation", "logical-line-limit"})
+
+
 def source_report(snapshot, selected):
     versions = Counter()
     marked = Counter()
@@ -100,7 +107,6 @@ def source_report(snapshot, selected):
         message = "Apple-style properties are present. They may have been copied between providers."
     else:
         message = "The file has no conclusive provider marker."
-    return {"format": "vCard" if versions or any(issue.code not in {"content-outside-record", "no-exportable-records"}
-                                                  for issue in snapshot.issues) else "Unrecognised",
+    return {"format": "vCard" if versions or any(issue.code in _CARD_MARKER_ISSUES for issue in snapshot.issues) else "Unrecognised",
             "versions": dict(sorted(versions.items())), "provider": recognised, "marked": sum(marked.values()),
             "message": message, "mismatch": conflict, "legacyTextCards": legacy, "linkedCards": groups, "photoCards": photos}

@@ -286,3 +286,8 @@ tbody tr:hover, tbody .selected { background: var(--hover); }
   }
   [data-sidebar="compact"] .sidebar .sidebar-bottom { display: none; }
 }
+
+.provider-guide, .source-inspection, .compatibility-preview { margin-block: .8rem; }
+.provider-guide p { margin-top: .4rem; }
+.compatibility-findings { max-height: 23rem; overflow: auto; }
+.compatibility-findings li { overflow-wrap: anywhere; }

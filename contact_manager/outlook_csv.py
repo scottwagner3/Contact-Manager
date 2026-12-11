@@ -121,7 +121,7 @@ def _field_mapping(prop, occupied):
             values = {_TEXT[name]: prop.text if name == "URL" else unescape(prop.text)}
             allowed = {"VALUE"} if name == "URL" and all(
                 key != "VALUE" or val.strip(b'"').upper() == b"URI" for key, val in prop.parameters) else set()
-    if not values or occupied.intersection(values):
+    if not values or not occupied.isdisjoint(values):
         return None
     # Repeated names, addresses etc. cannot overwrite earlier CSV slots.
     return values, _metadata_loss(prop, allowed, labels)

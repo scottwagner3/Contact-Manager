@@ -213,6 +213,11 @@ def _vcard3(record, options, findings):
     removed = {}
     apple = options.destination == "icloud"
     for index, prop in enumerate(card.properties):
+        preferences = [val for key, val in prop.parameters if key == "PREF"]
+        source = prop
+        if (card.version == "4.0" and prop.name in {"TEL", "EMAIL", "ADR"} and len(preferences) == 1
+                and preferences[0].isdigit() and len(preferences[0]) <= 3 and 1 <= int(preferences[0]) <= 100):
+            source = replace(prop, parameters=tuple(item for item in prop.parameters if item[0] != "PREF"))
         if card.version == "3.0":
             if prop.name == "TEL" and (prop.text or "").lower().startswith("tel:") or (
                 prop.name == "PHOTO" and (prop.text or "").lower().startswith("data:")
@@ -221,15 +226,21 @@ def _vcard3(record, options, findings):
             else:
                 converted = prop
         else:
-            converted = _convert(prop, card.version)
+            converted = _convert(source, card.version)
         if converted is None:
             removed[index] = ("unmapped-vcard-value", "This value or its metadata cannot be converted safely to the supported vCard 3.0 profile.")
             continue
         if converted != prop:
             changed[index] = converted
+        if prop.name in {"N", "ADR"} and len(split_value(converted.text or "", ";")) != (5 if prop.name == "N" else 7):
+            removed[index] = ("structured-field-layout", "The structured field has an invalid component count for the destination.")
+            continue
+        if source is not prop:
+            findings.omit("vcard3-ranked-preference", "The value is included. Its numeric preference rank has no equivalent in this vCard 3.0 profile and remains in the vault.", record, index)
         varying = prop.name not in _CORE and not (apple and prop.name in {"X-ABLABEL", "X-ABADR"})
         if varying or prop.group and not apple:
-            if options.exclude and varying:
+            platform_extension = prop.name.startswith(("X-AB", "X-APPLE-")) and not apple
+            if options.exclude and varying and (platform_extension or not prop.name.startswith("X-")):
                 removed[index] = ("unmapped-extension", "The destination profile has no verified mapping for this extension field.")
             else:
                 findings.add("warning", "destination-may-ignore", "The value is included. The receiving application may ignore extension fields, group links or custom metadata.", record, index)

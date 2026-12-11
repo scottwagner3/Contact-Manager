@@ -38,7 +38,7 @@ with TemporaryDirectory(prefix="contact-manager-browser-") as directory:
             pass
 `;
 
-test("review, reconcile, configure and recover synthetic contacts in Chromium", {timeout: 60000}, async () => {
+test("review, reconcile, configure, recover and migrate synthetic contacts in Chromium", {timeout: 60000}, async () => {
   const server = spawn(process.env.CONTACT_MANAGER_PYTHON || "python", ["-c", serverCode], {stdio: ["ignore", "pipe", "inherit"]});
   const lines = createInterface({input: server.stdout});
   let browser;
@@ -184,10 +184,12 @@ test("review, reconcile, configure and recover synthetic contacts in Chromium", 
     await changeset.getByText("Before", {exact: true}).first().waitFor();
     await changeset.getByText("After", {exact: true}).first().waitFor();
 
-    await page.getByRole("button", {name: "Export vCard", exact: true}).click();
+    await page.getByRole("button", {name: "Export contacts", exact: true}).click();
     await page.getByLabel("Export scope").selectOption("selected");
     await page.getByLabel("Search export contacts").fill("Avery");
     await page.getByRole("checkbox", {name: "Avery North"}).check();
+    await page.getByRole("button", {name: "Preview compatibility"}).click();
+    await page.getByRole("checkbox", {name: "I reviewed the destination compatibility warnings"}).check();
     const selectedDownload = page.waitForEvent("download");
     await page.getByRole("button", {name: "Verify and download"}).click();
     const one = await readFile(await (await selectedDownload).path(), "utf8");
@@ -197,6 +199,8 @@ test("review, reconcile, configure and recover synthetic contacts in Chromium", 
     assert.match(one, /NOTE:Original private synthetic note/);
     await page.getByText(/Verified and downloaded 1 contact/).waitFor();
     await page.getByLabel("Export scope").selectOption("all");
+    await page.getByRole("button", {name: "Preview compatibility"}).click();
+    await page.getByRole("checkbox", {name: "I reviewed the destination compatibility warnings"}).check();
     const fullDownload = page.waitForEvent("download");
     await page.getByRole("button", {name: "Verify and download"}).click();
     const all = await readFile(await (await fullDownload).path(), "utf8");
@@ -332,6 +336,77 @@ workbook.save(sys.stdout.buffer)
     await archive.getByRole("button", {name: "Delete detached backup"}).click();
     await page.getByText("Detached original backup deleted.").waitFor();
     await storage.getByText("Synthetic workspace", {exact: true}).waitFor();
+
+    const migrationFixture = Buffer.from([
+      "BEGIN:VCARD", "VERSION:4.0", "N:Sample;Élise;;;", "FN:Élise Sample", "KIND:individual",
+      "PRODID:-//Apple Inc.//macOS 15.0//EN", "TEL;TYPE=WORK;VALUE=uri:tel:+12025550101;ext=004",
+      "EMAIL:elise@EXAMPLE.INVALID", "ADR;TYPE=HOME:;;1 Sample Way;Example;MA;00501;US",
+      "PHOTO:data:image/jpeg;base64,/9j/2Q==", "X-SYNTHETIC:Keep this value", "END:VCARD", "",
+    ].join("\r\n"));
+    await page.getByRole("button", {name: "Dashboard"}).click();
+    await page.getByRole("button", {name: "New import"}).click();
+    await page.getByLabel("Source", {exact: true}).selectOption("google");
+    await page.getByLabel("Intended destination").selectOption("icloud");
+    await page.getByLabel("Workflow").selectOption("migration");
+    await page.getByRole("button", {name: "Continue to file"}).click();
+    await page.getByLabel("vCard file").setInputFiles({name: "migration-fixture.vcf", mimeType: "text/vcard", buffer: migrationFixture});
+    await page.getByRole("button", {name: "Review import"}).click();
+    await page.getByRole("button", {name: "Import and verify"}).click();
+    await page.getByText("The suggested producer differs from the selected source.", {exact: false}).waitFor();
+    assert.equal(await page.getByRole("button", {name: "Cleanup review", exact: true}).isDisabled(), true);
+    await page.getByRole("button", {name: "Export contacts", exact: true}).click();
+    const preview = page.getByRole("button", {name: "Preview compatibility"});
+    await preview.click();
+    await page.getByText("Blocked · KIND · 1").waitFor();
+    assert.equal(await page.getByRole("button", {name: "Verify and download"}).count(), 0);
+    await page.getByText("Advanced compatibility settings").click();
+    const allowExclusions = page.getByRole("checkbox", {name: "Propose exclusions for unsupported fields or metadata"});
+    await allowExclusions.check();
+    await preview.click();
+    await page.getByText("Exclusion · KIND · 1").waitFor();
+    const reportDownload = page.waitForEvent("download");
+    await page.getByRole("button", {name: "Download compatibility report"}).click();
+    const report = JSON.parse(await readFile(await (await reportDownload).path(), "utf8"));
+    assert.equal(report.rule, "R155");
+    assert.ok(report.findings.some(finding => finding.field === "KIND" && finding.level === "exclude"));
+    const verify = page.getByRole("button", {name: "Verify and download"});
+    assert.equal(await verify.isDisabled(), true);
+    const approvalWarning = page.getByRole("checkbox", {name: "I reviewed the destination compatibility warnings"});
+    const approvalTransform = page.getByRole("checkbox", {name: "I approve the listed destination transformations"});
+    const approvalExclude = page.getByRole("checkbox", {name: "I approve the listed exclusions from this file"});
+    await approvalWarning.check();
+    await approvalTransform.check();
+    assert.equal(await verify.isDisabled(), true);
+    await approvalExclude.check();
+    const migrationVcf = page.waitForEvent("download");
+    await verify.click();
+    const converted = await readFile(await (await migrationVcf).path(), "utf8");
+    assert.match(converted, /VERSION:3\.0/);
+    assert.match(converted, /TEL;TYPE=WORK:\+12025550101 ext\. 004/);
+    assert.match(converted, /PHOTO;ENCODING=b;TYPE=JPEG:\/9j\/2Q==/);
+    assert.match(converted, /EMAIL:elise@EXAMPLE.INVALID/);
+    assert.match(converted, /X-SYNTHETIC:Keep this value/);
+
+    await page.getByLabel("Export destination").selectOption("outlook-new");
+    assert.deepEqual(await page.getByLabel("Destination format").locator("option").evaluateAll(options => options.map(option => option.value)),
+      ["csv-outlook"]);
+    await allowExclusions.check();
+    await preview.click();
+    await approvalWarning.check();
+    await approvalTransform.check();
+    await approvalExclude.check();
+    const migrationCsv = page.waitForEvent("download");
+    await verify.click();
+    const outlook = await migrationCsv;
+    assert.match(outlook.suggestedFilename(), /\.csv$/);
+    const outlookCsv = await readFile(await outlook.path(), "utf8");
+    assert.match(outlookCsv, /"E-mail Address"/);
+    assert.match(outlookCsv, /"00501"/);
+    assert.match(outlookCsv, /"\+12025550101 ext\. 004"/);
+    await page.getByRole("button", {name: "Dashboard", exact: true}).click();
+    const originalMigration = page.waitForEvent("download");
+    await page.getByRole("button", {name: "Download original"}).click();
+    assert.deepEqual(await readFile(await (await originalMigration).path()), migrationFixture);
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
   } finally {

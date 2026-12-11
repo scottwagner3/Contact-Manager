@@ -376,7 +376,7 @@ class Workspace:
             raise WorkspaceError("Choose all contacts or a nonempty contact selection.")
         return active, tuple(sorted(selected)) if selected is not None else None
 
-    def _export_plan(self, active, state, records, options):
+    def _export_plan(self, state, records, options):
         plan = migration.plan(state.original, records, options)
         counts = review.counts(self._rows)
         if counts["pending"] + counts["skipped"]:
@@ -393,7 +393,7 @@ class Workspace:
         with self.vault.export_snapshot(active.snapshot.id, selected=selected, expected_epoch=self._epoch(payload)) as (state, _, records):
             if state.original.sha256 != payload.get("basis"):
                 raise WorkspaceError("The verified source changed. Refresh the export selection.", 409)
-            plan = self._export_plan(active, state, records, options)
+            plan = self._export_plan(state, records, options)
             result = plan.public(full=report)
             if report:
                 return result
@@ -418,7 +418,7 @@ class Workspace:
                     or not re.fullmatch(r"[a-f0-9]{64}", token)
                     or not hmac.compare_digest(token, self._approval_token(state, selected, options))):
                 raise WorkspaceError("Review the current destination, contact selection and format before exporting.", 409)
-            plan = self._export_plan(active, state, records, options)
+            plan = self._export_plan(state, records, options)
             counts = plan.findings.counts()
             if counts.get("block"):
                 raise WorkspaceError("Resolve the blocking destination compatibility findings before exporting.", 409)
