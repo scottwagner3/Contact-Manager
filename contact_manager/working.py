@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
-from . import preferences, vcf
+from . import contact_links, preferences, vcf
 from .storage import Record, Snapshot, StorageError, Vault, _database
 
 EDITABLE = frozenset({"FN", "N", "NICKNAME", "ORG", "TITLE", "ROLE", "TEL", "EMAIL",
@@ -394,6 +394,9 @@ def transact(vault: Vault, session: str, basis: str, epoch: int | None, kind: st
             if before != present:
                 changes["presence"][contact] = [before, present]
                 touched.add(contact)
+        if kind in {"delete", "spreadsheet"}:
+            contact_links.check_deletions(state.snapshot.records, {
+                contact for contact, (_, present) in changes["presence"].items() if not present})
         _add_baselines(conn, session, update.additions)
         for contact, card in update.cards.items():
             if contact not in originals or not restoring and contact not in current:

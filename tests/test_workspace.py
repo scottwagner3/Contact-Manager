@@ -546,6 +546,72 @@ class WorkspaceHTTPTests(unittest.TestCase):
         self.assertEqual(self.vault.export(active["id"], selected=None).payload, data)
         self.assertEqual(self.vault._archive_path(active["id"]).read_bytes(), before)
 
+    def test_apple_group_blocks_member_deletion_and_group_copy(self):
+        apple_id = "00000000-0000-4000-a000-000000000001"
+        data = vcard("North;Avery;;;", "Avery North", f"X-ABUID:{apple_id.upper()}:ABPerson",
+                     "X-ADDRESSBOOKSERVER-UID:synthetic-apple-id") + vcard(
+            "Group;Synthetic;;;", "Synthetic group", "X-ADDRESSBOOKSERVER-KIND:group",
+            f"X-ADDRESSBOOKSERVER-MEMBER:URN:UUID:{apple_id}", "UID:synthetic-group")
+        code, active = self.upload(data)
+        self.assertEqual(code, 201, active)
+        session = active["id"]
+        before = self.vault._archive_path(session).read_bytes()
+        member, group = self.vault.inspect(session).records
+        path = "/api/contact/membership"
+
+        def action(name, identifier, current):
+            return self.post(path, {**binding(current), "action": name, "contact": identifier, "revision": 0,
+                                    "confirm": identifier})
+
+        code, blocked = action("delete", member.id, active)
+        self.assertEqual(code, 409, blocked)
+        self.assertIn("references a contact", blocked["error"])
+        code, blocked = action("duplicate", group.id, active)
+        self.assertEqual(code, 409, blocked)
+        self.assertIn("Group membership", blocked["error"])
+        self.assertEqual(self.get("/api/workspace")[1]["active"]["epoch"], active["epoch"])
+
+        code, result = action("duplicate", member.id, active)
+        self.assertEqual(code, 200, result)
+        copy = self.vault.export(session, selected=(result["contact"]["id"],)).payload
+        self.assertNotIn(b"X-ABUID", copy)
+        self.assertNotIn(b"X-ADDRESSBOOKSERVER-UID", copy)
+        code, retired = action("delete", group.id, result["active"])
+        self.assertEqual(code, 200, retired)
+        code, retired = action("delete", member.id, retired["active"])
+        self.assertEqual(code, 200, retired)
+        current = retired["active"]
+        for _ in range(3):
+            code, current = self.post("/api/session/undo", binding(current))
+            self.assertEqual(code, 200, current)
+        self.assertEqual(self.vault.export(session, selected=None).payload, data)
+        self.assertEqual(self.vault._archive_path(session).read_bytes(), before)
+
+    def test_standard_and_ambiguous_provider_references_block_membership_actions(self):
+        cases = (
+            ("UID:synthetic-related", "RELATED:urn:uuid:SYNTHETIC-RELATED", "references a contact"),
+            ("X-GOOGLE-CONTACT-ID:synthetic-member", "MEMBER:urn:uuid:synthetic-member", "references a contact"),
+            ("EMAIL:linked@example.invalid", "MEMBER:MAILTO:LINKED%40EXAMPLE.INVALID", "references a contact"),
+            ("X-SYNTHETIC-ID;ENCODING=b:YWJj", "MEMBER:urn:uuid:unknown", "unresolved provider reference"),
+        )
+        for identifier, link, reason in cases:
+            with self.subTest(identifier=identifier):
+                data = vcard("North;Avery;;;", "Avery North", identifier) + vcard(
+                    "Group;Synthetic;;;", "Synthetic link", link)
+                code, active = self.upload(data)
+                self.assertEqual(code, 201, active)
+                member, owner = self.vault.inspect(active["id"]).records
+                path = "/api/contact/membership"
+                code, result = self.post(path, {**binding(active), "action": "delete", "contact": member.id,
+                                                "revision": 0, "confirm": member.id})
+                self.assertEqual(code, 409, result)
+                self.assertIn(reason, result["error"])
+                code, result = self.post(path, {**binding(active), "action": "duplicate", "contact": owner.id,
+                                                "revision": 0})
+                self.assertEqual(code, 409, result)
+                self.assertEqual(self.vault.export(active["id"], selected=None).payload, data)
+                self.post("/api/session/close", {"session": active["id"]})
+
     def test_review_next_unresolved_preserves_filters_across_page_boundary(self):
         self.post("/api/settings", {"revision": 0, "changes": {"standard": {"modes": {"R027": "P"}}}})
         data = b"".join(vcard(f"Sample{index};Avery;;;", f"Avery Sample{index}", f"EMAIL:test{index}@EXAMPLE.INVALID")

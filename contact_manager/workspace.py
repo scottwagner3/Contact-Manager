@@ -10,7 +10,7 @@ from functools import lru_cache
 from hashlib import sha256
 from uuid import uuid4
 
-from . import history, merge_actions, migration, modified_export, name_rules, preferences, providers, review, spreadsheet, vcf, working
+from . import contact_links, history, merge_actions, migration, modified_export, name_rules, preferences, providers, review, spreadsheet, vcf, working
 from .contact_fields import split_value, unescape
 from .storage import ImportSetup, Record, Snapshot, StorageError, Vault, _database, validate_filename, verified_working_vcf
 from .vcf import Card, Property
@@ -24,8 +24,6 @@ MAX_DETAIL_FIELDS = 500
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _LABEL = re.compile(r"[A-Za-z0-9-]{1,40}")
 _SEARCH_FIELDS = EDITABLE | {"RELATED"}
-_COPY_EXCLUDED = {"UID", "X-ABUID", "X-UID", "X-ANDROID-ID", "X-GOOGLE-CONTACT-ID",
-                  "X-MICROSOFT-CONTACT-ID", "SOURCE", "REV", "CLIENTPIDMAP"}
 
 
 class WorkspaceError(ValueError):
@@ -564,6 +562,8 @@ class Workspace:
             plan = spreadsheet.plan(parsed, self._workbook_key, state)
             summary = plan.summary()
         if not apply:
+            if state is not None:
+                contact_links.check_deletions(state.snapshot.records, plan.removed)
             return {**summary, "token": token if plan.detail else None, "standalone": state is None}
         if state is None:
             if not plan.added:
@@ -656,12 +656,6 @@ class Workspace:
                 if source in state.merged.values():
                     raise WorkspaceError("Undo the active merge or restore the session before using this action.", 409)
             if action == "delete":
-                uids = {p.text.casefold().removeprefix("urn:uuid:") for p in card.properties
-                        if p.name == "UID" and p.text}
-                if uids and any(p.name in {"RELATED", "MEMBER"} and p.text
-                                and p.text.casefold().removeprefix("urn:uuid:") in uids
-                                for record in state.snapshot.records if record.id != source for p in record.card.properties):
-                    raise WorkspaceError("Another working contact references this provider ID. Keep this contact.", 409)
                 return working.Update({}, {}, {source: revision}, presence={source: False})
             if len(state.snapshot.records) >= vcf.MAX_RECORDS:
                 raise WorkspaceError("The working session has reached the contact limit.")
@@ -670,13 +664,7 @@ class Workspace:
                 card = Card(0, 0, "4.0", (Property("", "VERSION", (), b"4.0", "4.0"),
                                           Property("", "FN", (), name.encode(), name)))
             else:
-                if any(any(key == "PID" for key, _ in p.parameters)
-                       or p.name in _COPY_EXCLUDED and p.group
-                       or p.name.startswith("X-") and p.name not in _COPY_EXCLUDED
-                       and p.name.rsplit("-", 1)[-1] in {"ID", "UID", "GUID", "PID"}
-                       for p in card.properties):
-                    raise WorkspaceError("This contact has linked or unrecognized provider identifiers and cannot be copied safely.", 409)
-                card = replace(card, properties=tuple(p for p in card.properties if p.name not in _COPY_EXCLUDED))
+                card = replace(card, properties=contact_links.copy_properties(card))
             record = Record(identifier, card)
             try:
                 data = modified_export.render(b"", (), (record,))
