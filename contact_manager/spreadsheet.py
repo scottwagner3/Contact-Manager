@@ -109,14 +109,14 @@ def _proof(key, signature, contact):
 
 def _sheet_text(cell, value):
     # Force literal strings, even for =, +, -, @ prefixes and Excel error literals.
-    cell.value = value
+    cell.value = excel.escape_text(value)
     cell.data_type = "s"
     cell.number_format = "@"
 
 
 def _safe_display(value):
     if (ILLEGAL_CHARACTERS_RE.search(value) or "\ufffe" in value or "\uffff" in value
-            or len(value.encode("utf-16-le")) > 2 * excel.MAX_TEXT):
+            or len(excel.escape_text(value).encode("utf-16-le")) > 2 * excel.MAX_TEXT):
         return "[Protected text retained in the vault]"
     return value
 

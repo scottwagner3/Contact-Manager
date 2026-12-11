@@ -359,6 +359,20 @@ class WorkbookBoundaries(unittest.TestCase):
         self.assertEqual(summary["cached"], 1)
         self.assertEqual(summary["rows"][0]["contact"], "Synthetic cached result")
 
+    def test_excel_escaped_text_preserves_literal_markers_and_supplementary_characters(self):
+        key = bytes(32)
+        template = spreadsheet.workbook(key)
+        workbook = book(template)
+        cell(workbook["Contacts"], "Display Name").value = "_x005F_x0041_ _xD83C__xDF31_"
+        parsed = spreadsheet.parse(save(workbook), key)
+        self.assertEqual(spreadsheet.plan(parsed, key).summary()["rows"][0]["contact"], "_x0041_ 🌱")
+        with tempfile.TemporaryDirectory() as directory:
+            vault = storage.Vault.initialize(Path(directory) / "vault", confirm_key=lambda _: None)
+            original = vault.import_bytes("synthetic.vcf", vcard("Example;Taylor;;;", "Taylor _x0041_ 🌱"))
+            state = working.read(vault, original.id)
+            emitted = spreadsheet.workbook(key, state)
+            self.assertEqual(spreadsheet.plan(spreadsheet.parse(emitted, key), key, state).summary()["rows"], [])
+
     def test_workbook_posts_require_csrf_and_template_requires_auth(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         vault = storage.Vault.initialize(directory / "vault", confirm_key=lambda _: None)

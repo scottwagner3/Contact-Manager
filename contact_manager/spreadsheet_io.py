@@ -25,6 +25,7 @@ _FIXED = {"[Content_Types].xml", "_rels/.rels", "docProps/app.xml", "docProps/co
 _PART = re.compile(r"xl/(?:theme/theme\d+\.xml|worksheets/(?:sheet\d+\.xml|_rels/sheet\d+\.xml\.rels)|"
                    r"tables/table\d+\.xml|comments/comment\d+\.xml|comments\d+\.xml|drawings/[^/]+\.vml)")
 _COORD = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,5})")
+_XSTRING = re.compile(r"_x([0-9a-fA-F]{4})_")
 # Only local cell arithmetic and simple aggregates may contribute cached text. No links, DDE,
 # named ranges, arrays, shared formulas, volatile functions or functions with side effects.
 _FORMULA = re.compile(r'(?:[0-9.+*/^%()&,: \t-]|\$?[A-Z]{1,3}\$?[1-9][0-9]{0,5}|SUM|MIN|MAX|AVERAGE|CONCAT|"[^"\r\n]*")+')
@@ -34,6 +35,20 @@ _FORMULA = re.compile(r'(?:[0-9.+*/^%()&,: \t-]|\$?[A-Z]{1,3}\$?[1-9][0-9]{0,5}|
 class Cell:
     text: str
     kind: str = "text"
+
+
+def escape_text(text):
+    # Escape an existing marker before escaping carriage returns. This keeps
+    # literal escape-like contact values literal when Excel reads the file.
+    return _XSTRING.sub(lambda match: "_x005F_" + match[0][1:], text).replace("\r", "_x000D_")
+
+
+def _unescape_text(text):
+    if "_x" not in text:
+        return text
+    unescaped = _XSTRING.sub(lambda match: chr(int(match[1], 16)), text)
+    # Excel can encode supplementary characters as paired UTF-16 surrogates.
+    return unescaped.encode("utf-16-le", "surrogatepass").decode("utf-16-le")
 
 
 def _xml(archive, path):
@@ -64,7 +79,7 @@ def _archive_parts(archive):
 
 def _strings(element):
     # Exclude pronunciation guides and read plain or rich-text runs verbatim.
-    value = "".join(child.text or "" for child in element.findall(f"{_MAIN}t") +
+    value = "".join(_unescape_text(child.text or "") for child in element.findall(f"{_MAIN}t") +
                     element.findall(f"{_MAIN}r/{_MAIN}t")) if element is not None else ""
     if len(value) > MAX_TEXT:
         raise StorageError("A workbook cell exceeds Excel's text limit.")
@@ -80,7 +95,7 @@ def _cell(element, shared, allow_cache, row):
         if (not allow_cache or formula.attrib or len(text) > 512 or not _FORMULA.fullmatch(text)
                 or not value or kind != "str" or len(value) > MAX_TEXT):
             raise StorageError(f"Row {row} has an unsupported formula or no cached text result. Paste values as text.")
-        return Cell(value, "cached")
+        return Cell(_unescape_text(value), "cached")
     if kind == "s":
         if not re.fullmatch(r"[0-9]{1,6}", value) or int(value) >= len(shared):
             raise StorageError(f"Row {row} contains an invalid shared text value.")
@@ -91,7 +106,7 @@ def _cell(element, shared, allow_cache, row):
         return Cell("")
     if kind != "str" or len(value) > MAX_TEXT:
         raise StorageError(f"Row {row} contains a number, date, error or other non-text value. Format the cell as Text and re-enter it.")
-    return Cell(value)
+    return Cell(_unescape_text(value))
 
 
 def _rows(root, shared, allow_cache):
