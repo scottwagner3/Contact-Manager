@@ -4,10 +4,19 @@ import {api, errorMessage, providers, readPref, writePref,
   type Active, type Contact, type Draft, type Home, type List, type ReviewRow, type Setup} from "./api";
 import {Editor, emptyDraft} from "./editor";
 import {Review, ReviewStats} from "./review";
+import {Duplicates, ExportContacts, History} from "./session_tools";
 import "./styles.css";
 
-type Page = "dashboard" | "contacts" | "import" | "review";
-const titles: Record<Page, string> = {dashboard: "Dashboard", contacts: "Contacts", import: "Import vCard", review: "Cleanup review"};
+type Page = "dashboard" | "contacts" | "import" | "review" | "duplicates" | "history" | "export";
+const titles: Record<Page, string> = {dashboard: "Dashboard", contacts: "Contacts", import: "Import vCard",
+  review: "Cleanup review", duplicates: "Duplicates", history: "Change history", export: "Export vCard"};
+const descriptions = {dashboard: "Manage your verified imports and saved sessions.",
+  contacts: "Browse your working contacts and stage edits.",
+  import: "Choose a source and keep a verified copy of the original.",
+  review: "Review suggestions for the current working contacts.",
+  duplicates: "Review and resolve directly supported pairs.",
+  history: "Inspect the session’s saved changes and reversals.",
+  export: "Export all active contacts or an explicit selection."};
 const themeOptions = ["system", "light", "dark"];
 
 function App() {
@@ -21,6 +30,7 @@ function App() {
   const [selected, setSelected] = useState<Contact | null>(null);
   const [reviewContact, setReviewContact] = useState("");
   const [reviewCategory, setReviewCategory] = useState("");
+  const [historyContact, setHistoryContact] = useState("");
   const [highlighted, setHighlighted] = useState<number[]>([]);
   const [notice, setNotice] = useState("");
   const [importing, setImporting] = useState(false);
@@ -108,8 +118,37 @@ function App() {
   }
 
   function undo() {
-    if (!active || !window.confirm("Undo the latest saved edit or review decision in this session?")) return;
+    if (!active || !window.confirm("Undo the latest saved action in this session?")) return;
     void run(async () => saved(await api.undo(active), "The last action was undone and findings were rechecked."));
+  }
+
+  function refresh() {
+    return run(async () => {setHome(await api.home());});
+  }
+
+  function openHistory(contact = "") {
+    setHistoryContact(contact);
+    navigate("history");
+  }
+
+  function removeDrafts(contacts: string[]) {
+    setDrafts(previous => {
+      const next = {...previous};
+      for (const contact of contacts) delete next[contact];
+      return next;
+    });
+  }
+
+  function restore(contact?: string) {
+    if (!active) return;
+    const prompt = contact ? "Restore this contact from the verified original and discard its draft?" :
+      "Restore the entire session from the verified original, including merged source contacts? This resets saved edits, decisions and drafts in this session.";
+    if (!window.confirm(prompt)) return;
+    void run(async () => {
+      const updated = await api.restore(active, contact);
+      if (contact) removeDrafts([contact]); else {setDrafts({}); setSelected(null);}
+      saved(updated, contact ? "The original contact was restored." : "The original session was restored.");
+    });
   }
 
   async function closeSession() {
@@ -148,6 +187,16 @@ function App() {
           disabled={!active || active.migrationOnly || active.issues.some(issue => issue.blocking) || importing}
           onClick={() => openReview()}>
           <span aria-hidden="true" className="nav-symbol">✓</span>Cleanup review</button>
+        <button aria-current={page === "duplicates" ? "page" : undefined}
+          disabled={!active || active.migrationOnly || active.issues.some(issue => issue.blocking) || importing}
+          onClick={() => navigate("duplicates")}>
+          <span aria-hidden="true" className="nav-symbol">≈</span>Duplicates</button>
+        <button aria-current={page === "history" ? "page" : undefined} disabled={!active || importing}
+          onClick={() => openHistory()}>
+          <span aria-hidden="true" className="nav-symbol">◷</span>Change history</button>
+        <button aria-current={page === "export" ? "page" : undefined} disabled={!active || importing}
+          onClick={() => navigate("export")}>
+          <span aria-hidden="true" className="nav-symbol">↓</span>Export vCard</button>
         <button aria-current={page === "import" ? "page" : undefined} disabled={!!active || importing} onClick={() => navigate("import")}>
           <span aria-hidden="true" className="nav-symbol">＋</span>Import vCard</button>
       </nav>
@@ -168,9 +217,7 @@ function App() {
       <div className="workspace-content">
         <div className="page-heading">
           <div><h1 tabIndex={-1} ref={title}>{titles[page]}</h1>
-            <p>{page === "dashboard" ? "Manage your verified imports and saved sessions." :
-              page === "contacts" ? `Browse and stage edits for ${active?.name ?? "your contacts"}.` :
-              page === "review" ? "Review suggestions for the current working contacts." : "Choose a source and keep a verified copy of the original."}</p></div>
+            <p>{descriptions[page]}</p></div>
           {page === "dashboard" && !active && <button className="primary" onClick={() => navigate("import")}>New import</button>}
         </div>
         {error && <p className="notice error" role="alert">{error}</p>}
@@ -186,10 +233,20 @@ function App() {
           })} />}
         {page === "review" && active && !active.migrationOnly && <Review key={active.id} active={active}
           initialCategory={reviewCategory} initialContact={reviewContact} saved={saved} edit={editFinding}
-          refresh={() => run(async () => {setHome(await api.home());})} undo={undo}/>}
+          refresh={refresh} undo={undo}/>}
+        {page === "duplicates" && active && !active.migrationOnly && <Duplicates key={active.id} active={active}
+          hasDrafts={ids => ids.some(id => !!drafts[id]?.edits.length)} refresh={refresh}
+          saved={(updated, ids) => {
+            removeDrafts(ids);
+            setSelected(null);
+            saved(updated, "Contacts merged. Duplicate candidates were recomputed.");
+          }}/>}
+        {page === "history" && active && <History key={active.id + ":" + historyContact} active={active}
+          contact={historyContact} busy={busy} undo={undo} restore={() => restore()}/>}
+        {page === "export" && active && <ExportContacts key={active.id} active={active} refresh={refresh}/>}
         {page === "contacts" && active && <Contacts key={active.id} active={active} selected={selected}
           select={contact => {setSelected(contact); setHighlighted([]);}}
-          highlighted={highlighted} reviewContact={id => openReview("", id)}
+          highlighted={highlighted} reviewContact={id => openReview("", id)} historyContact={openHistory} restoreContact={restore}
           onSaved={updated => saved(updated, "Contact saved and findings rechecked.")}
           draft={selected ? drafts[selected.id] ?? emptyDraft : emptyDraft}
           flags={drafts} update={selected ? (draft) => {
@@ -228,7 +285,7 @@ function Dashboard({home, busy, draftCount, onImport, browse, review, undo, clos
             <p>{active.filename}</p>
             {active.setup && <p>{providers[active.setup.source]} → {providers[active.setup.destination]} · {active.migrationOnly ? "Migration only" : active.setup.intent === "combined" ? "Cleanup and migration" : "Cleanup only"}</p>}
           </div>
-          {active.modified && <p className="notice warning" role="status">Working contacts have saved edits. The original backup is downloadable. Exporting edited contacts requires independent validation in a later release.</p>}
+          {active.modified && <p className="notice warning" role="status">Working contacts have saved changes. Export vCard verifies the current records. The original backup is still available.</p>}
           {active.migrationOnly && <p className="notice" role="status">Migration only bypasses optional cleanup. The verified original is available.</p>}
           {blocking && <p className="notice warning" role="status">The backup is safe. This file has integrity issues, so recovered contacts are available for inspection only.</p>}
           {active.issues.length > 0 && <details className="import-issues">
@@ -339,10 +396,11 @@ function Importer({onImported, setImporting}: {onImported: (active: Active) => P
   </section>;
 }
 
-function Contacts({active, selected, select, draft, flags, update, onSaved, highlighted, reviewContact}: {
+function Contacts({active, selected, select, draft, flags, update, onSaved, highlighted, reviewContact, historyContact, restoreContact}: {
   active: Active; selected: Contact | null; select: (value: Contact | null) => void;
   draft: Draft; flags: Record<string, Draft>; update: (draft: Draft) => void;
   onSaved: (session: Active) => void; highlighted: number[]; reviewContact: (id: string) => void;
+  historyContact: (id: string) => void; restoreContact: (id: string) => void;
 }) {
   const cachedSort = readPref("sort", "name:asc");
   const [sort, setSort] = useState(/^(name|organization|email):(asc|desc)$/.test(cachedSort) ? cachedSort : "name:asc");
@@ -427,8 +485,13 @@ function Contacts({active, selected, select, draft, flags, update, onSaved, high
         </div>}
     </section>
     {selected && <div className="contact-drawer">
-      {!active.migrationOnly && !active.issues.some(issue => issue.blocking) && <button className="secondary"
-        onClick={() => reviewContact(selected.id)}>Review this contact</button>}
+      <div className="actions session-tools-actions">
+        {!active.migrationOnly && !active.issues.some(issue => issue.blocking) && <>
+          <button className="secondary" onClick={() => reviewContact(selected.id)}>Review this contact</button>
+          <button className="secondary" onClick={() => restoreContact(selected.id)}>Restore original contact</button>
+        </>}
+        <button className="secondary" onClick={() => historyContact(selected.id)}>Contact history</button>
+      </div>
       <Editor key={selected.id} session={active} contact={list?.contacts.find(row => row.id === selected.id) ?? selected}
         draft={draft} update={update} close={() => select(null)} onSaved={onSaved} highlighted={highlighted}/>
     </div>}

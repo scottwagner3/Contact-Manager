@@ -3,7 +3,7 @@ export type Saved = {id: string; filename: string; imported_at: string; contacts
 export type Issue = {code: string; line: number; blocking: boolean};
 export type ReviewCounts = {pending: number; accepted: number; rejected: number; skipped: number; categories: Record<string, number>};
 export type Active = Saved & {name: string; basis: string; backup_name: string; issues: Issue[];
-  epoch: number; modified: boolean; undoAvailable: boolean; migrationOnly: boolean; review: ReviewCounts};
+  epoch: number; modified: boolean; mergedCount: number; undoAvailable: boolean; migrationOnly: boolean; review: ReviewCounts};
 export type Decision = "accepted" | "rejected" | "skipped";
 export type ReviewRow = {id: string; contact: string; contactName: string; revision: number; rule: string;
   category: string; reason: string; confidence: string; mode: "A" | "P" | "M"; blockedBy: string[];
@@ -12,6 +12,24 @@ export type ReviewRow = {id: string; contact: string; contactName: string; revis
   changes: {field: {name: string; index: number | null}; before: string | null; after: string | null;
     parameters: [string, string][] | null}[]};
 export type ReviewPage = {rows: ReviewRow[]; total: number; pageSize: number; rules: string[]; categories: string[]; counts: ReviewCounts};
+export type Duplicate = {
+  contacts: {id: string; name: string}[]; fingerprint: string | null; rules: string[]; reason: string;
+};
+export type DuplicatePage = {items: Duplicate[]; total: number; pageSize: number; noticeCount: number};
+export type PropertyPreview = {name: string; group: string; value: string; parameters: [string, string][]};
+export type MergePreview = {
+  pair: string[]; fingerprint: string; survivor: string; revisions: Record<string, number>;
+  ready: boolean; blocked: string | null;
+  fields: (PropertyPreview & {id: number; keep: boolean; sources: {contact: string; index: number}[]})[];
+  conflicts: {id: string; reason: string; fields: number[]; options: string[]}[];
+};
+export type HistoryEvent = {id: number; timestamp: string; kind: string; undone: boolean;
+  contactCount: number; decisionCount: number; detail: Record<string, unknown>};
+type HistoricalDecision = null | {contact: string; status: string; rule: string; reason: string; choice: string | null};
+export type HistoryPage = {events: HistoryEvent[]; total: number; pageSize: number};
+export type HistoryDetail = HistoryEvent & {pageSize: number; page: number; decisions: HistoricalDecision[][];
+  contacts: {contact: string; name: string; before: PropertyPreview[]; after: PropertyPreview[];
+             beforeSurvivor: string | null; afterSurvivor: string | null}[]};
 export type Home = {active: Active | null; sessions: Saved[]};
 export type Contact = {id: string; name: string; organization: string; phone: string; email: string; kind: string};
 export type List = {contacts: Contact[]; total: number; page: number; pageSize: number};
@@ -71,6 +89,19 @@ async function request(path: string, data?: object, signal?: AbortSignal) {
   return response;
 }
 
+function basis(active: Active) {
+  return {session: active.id, basis: active.basis, epoch: active.epoch};
+}
+
+async function saveDownload(response: Response, filename: string) {
+  const url = URL.createObjectURL(await response.blob());
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function draftPayload(session: string, contact: Detail, edits: Edit[]) {
   return {session, contact: contact.id, basis: contact.basis, revision: contact.revision,
     edits: edits.map(({index, name, parts, label}) => ({index, name, parts, label}))};
@@ -110,14 +141,38 @@ export const api = {
   async undo(active: Active): Promise<Active> {
     return (await request("/api/session/undo", {session: active.id, basis: active.basis, epoch: active.epoch})).json();
   },
+  async duplicates(active: Active, page: number, signal: AbortSignal): Promise<DuplicatePage> {
+    return (await request("/api/duplicates?" + new URLSearchParams({session: active.id, page: String(page)}),
+      undefined, signal)).json();
+  },
+  async previewMerge(active: Active, fingerprint: string, survivor: string, selections: Record<string, string>,
+    signal: AbortSignal): Promise<MergePreview> {
+    return (await request("/api/merge/preview", {...basis(active), fingerprint, survivor, selections}, signal)).json();
+  },
+  async merge(active: Active, preview: MergePreview, selections: Record<string, string>): Promise<Active> {
+    return (await request("/api/merge/apply", {...basis(active), confirmed: true,
+      fingerprint: preview.fingerprint, survivor: preview.survivor, revisions: preview.revisions, selections})).json();
+  },
+  async restore(active: Active, contact?: string): Promise<Active> {
+    return (await request("/api/session/restore", {...basis(active), confirmed: true,
+      scope: contact ? "contact" : "all", contact: contact ?? null})).json();
+  },
+  async history(query: Record<string, string>, signal: AbortSignal): Promise<HistoryPage> {
+    return (await request("/api/history?" + new URLSearchParams(query), undefined, signal)).json();
+  },
+  async historyEvent(active: Active, id: number, page: number, signal: AbortSignal): Promise<HistoryDetail> {
+    return (await request("/api/history/event?" + new URLSearchParams({session: active.id, id: String(id),
+      page: String(page)}), undefined, signal)).json();
+  },
+  async export(active: Active, filename: string, selected: string[] | null, acknowledgeWarnings: boolean) {
+    const response = await request("/api/session/export", {...basis(active), filename, selected, acknowledgeWarnings,
+      scope: selected === null ? "all" : "selected"});
+    await saveDownload(response, filename);
+    return {count: Number(response.headers.get("X-Contact-Count")), hash: response.headers.get("X-Contact-SHA256")};
+  },
   async backup(active: Active) {
     const response = await request("/api/session/backup?" + new URLSearchParams({session: active.id}));
-    const url = URL.createObjectURL(await response.blob());
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = active.backup_name;
-    anchor.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    await saveDownload(response, active.backup_name);
   },
   upload(file: File, setup: Setup, progress: (value: number | null) => void): Promise<Active> {
     return new Promise((resolve, reject) => {

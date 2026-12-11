@@ -284,3 +284,38 @@ Interactive duplicate merges, full filtering and inspection of history, independ
 A finding emitted by the current rules becomes actionable when a manual edit recreates it, even if its evidence fingerprint matches an earlier approval. Accepted occurrences are recorded per contact revision. They remain visible in the accepted queue and in encrypted changeset history alongside any recurring pending finding. Rejections and skips continue to follow unchanged evidence. Approving a dismissed finding clears its current dismissal, and sequential undo restores the previous decision and values atomically.
 
 Two synthetic regressions cover repeated approval across reopen, preservation of unrelated rejection and skip decisions, both approval events in history, sequential undo, exact original export after restoration, and undo of a prior skip. The frontend build and Chromium working-contact flow passed. The local Python suite reported 135 passes and the expected Linux native-credential skip. PR #8 tracks cross-platform verification for this follow-up.
+
+## Milestone 4C merge, history, restoration and export
+
+### Checkpoint 1 · transactional pairwise merge and restoration
+
+Started from the Milestone 4B merge at `2327af3`. Merges now retain one stable survivor ID and archive the source in a reversible encrypted relationship. Working properties can reference either verified original without rewriting attachments, grouped labels or custom bytes. Each commit recomputes the candidate, rechecks both contact revisions and requires explicit conflict choices. Different provider UIDs, incompatible versions and unresolved linked groups block the merge. A survivor can take another source only when direct evidence supports the original survivor and every prior source against the new source. Sequential undo restores both contacts and their working values. Individual restore is blocked for active merge participants. Full-session restore clears the dependencies atomically and can itself be undone.
+
+Focused synthetic tests cover conflicting field selection, stable IDs, stale revisions, unsafe transitive candidates, protected UID and group conflicts, full restoration and rollback after a failing history write. The graphical controls and independent modified-export gate follow in later checkpoints.
+
+### Checkpoint 2 · modified export verification and history API
+
+Full and selected edited exports now read the verified working snapshot at one catalog epoch. Exports retain original physical lines for every referenced property, exact bytes for untouched records, and distinct identities for active contacts only. Validation compares the full parsed property sequence and references, then independently reimports the output with the pinned vObject parser and compares intended values, groups, parameters, encodings, custom fields and binary attachment signatures. Export fails closed when the independent parser rejects legacy syntax, when signatures differ, or when the result contains blocking issues or duplicate provider UIDs. The exact backup endpoint remains available in those cases.
+
+Added authenticated preview, approval, restore, timeline and export endpoints. History is read from encrypted changesets with filterable event summaries and paginated before/after detail. Tests exercise full and selected exports, folded legacy text and photos, unchanged property bytes, independent value/metadata/attachment mismatch, unsupported legacy parsing and stale export epochs.
+
+### Checkpoint 3 · graphical tools and verification
+
+The workspace offers **Duplicates**, **Change history** and **Export vCard**. Live duplicate previews show both inputs, the surviving ID and property-level conflict selections. Approval rechecks the same plan against verified working revisions. History exposes searchable action summaries and before/after records, decisions and merge relationships. Explicit contact or session restore and sequential undo are available from the workspace. The export flow supports a pageable contact selection, editable filename, warning acknowledgement, and a verified count and digest after delivery.
+
+| Retained requirements | 4C coverage |
+| --- | --- |
+| F004, F008–F010, F021, F023, F084 | Encrypted merge and restore changesets preserve before/after values and decision context. Undo advances revisions and restores source identities. Individual restore requires an independent contact; full restore resets dependencies together. |
+| F081, R084–R104, R143 | Direct pair previews, explicit conflict decisions and surviving original IDs. Recompute candidates after each merge. Shared evidence from a prior merge alone cannot authorize another merge. Conflicting provider UIDs, incompatible versions and unresolved linked groups require separate review. |
+| F011–F018, F085 | Explicit full or selected export, warnings for unresolved suggestions and compatibility issues, independent reimport comparison, and validated count/checksum feedback. Exact original backup remains separately downloadable. |
+| F028, F080 | Supports editing, merging and restoring existing contacts. Standalone creation, deletion and duplication remain outstanding. |
+
+Linux ran 146 Python tests with 145 passes and the expected OS credential-store skip. The frontend build and Chromium workflow passed. Browser coverage includes conflict selection, changeset search and detail, full and selected modified downloads, full-session restore, and byte-exact original download. API tests verify stale requests and protected routes. A synthetic independent reimport failure returns an error without a downloadable payload. Mandatory cross-platform CI is tracked in the review PR.
+
+The independent parser can reject otherwise inspectable legacy layouts, such as unindented vCard 2.1 base64 continuations. Edited export fails closed for those layouts. Provider-specific migration acceptance, signed installers, Apple Silicon and extended performance validation are outstanding. Multi-contact group merging, arbitrary historical undo and spreadsheet work remain outside this batch.
+
+### Checkpoint 4 · cross-platform validation
+
+The GitHub Actions rerun for PR #9 passed on Linux (`ubuntu-latest`), Windows (`windows-latest`), and macOS Intel (`macos-26-intel`) at implementation commit `fcac646`. All three jobs built the frontend and ran the mandatory Python regression suite with SQLCipher. The Linux job also passed the npm and hash-pinned Python dependency audits. The rerun cleared the earlier billing blocker without application or test changes. [Successful CI rerun](https://github.com/scottwagner3/Contact-Manager/actions/runs/48786600229/attempts/3)
+
+Local Chromium workflow coverage is recorded above. Apple Silicon and provider interoperability remain outstanding validation requirements.

@@ -135,7 +135,9 @@ class LocalHandler(BaseHTTPRequestHandler):
             self._json({"error": str(error)}, error.status)
         except StorageError as error:
             self._json({"error": str(error)}, 409)
-        except (OSError, vcf.VcfError):
+        except vcf.VcfError:
+            self._json({"error": "Independent export verification failed. Review compatibility or download the verified original backup."}, 409)
+        except OSError:
             self._json({"error": "The local operation failed. Check disk space, permissions and the verified backup."}, 409)
         finally:
             lock.release()
@@ -188,11 +190,20 @@ class LocalHandler(BaseHTTPRequestHandler):
             if self.path == "/api/import":
                 self._import(workspace)
                 return
+            if self.path == "/api/session/export":
+                filename, exported = workspace.export(self._object(self._body("application/json", MAX_JSON_BYTES)))
+                self._reply(200, "application/octet-stream", exported.payload, **{
+                    "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
+                    "X-Contact-Count": str(len(exported.contact_ids)), "X-Contact-SHA256": exported.sha256,
+                })
+                return
             handlers = {
                 "/api/session/open": lambda payload: workspace.open(payload.get("session")),
                 "/api/session/close": lambda payload: workspace.close(payload.get("session")),
                 "/api/contact/validate": workspace.validate_draft, "/api/contact/save": workspace.save_draft,
                 "/api/review/decide": workspace.decide, "/api/session/undo": workspace.undo,
+                "/api/merge/preview": workspace.merge_preview, "/api/merge/apply": workspace.merge,
+                "/api/session/restore": workspace.restore,
             }
             if handler := handlers.get(self.path):
                 self._json(handler(self._object(self._body("application/json", MAX_JSON_BYTES))))
@@ -204,7 +215,8 @@ class LocalHandler(BaseHTTPRequestHandler):
         if url.path == "/api/workspace" and not url.query:
             self._json(workspace.home())
             return
-        if url.path not in {"/api/contacts", "/api/contact", "/api/session/backup", "/api/review"}:
+        if url.path not in {"/api/contacts", "/api/contact", "/api/session/backup", "/api/review",
+                            "/api/duplicates", "/api/history", "/api/history/event"}:
             self.send_error(404)
             return
         try:
@@ -219,6 +231,12 @@ class LocalHandler(BaseHTTPRequestHandler):
             self._json(active.browse(args))
         elif url.path == "/api/review":
             self._json(workspace.review_page(active, args))
+        elif url.path == "/api/duplicates":
+            self._json(workspace.duplicate_page(active, args))
+        elif url.path == "/api/history":
+            self._json(workspace.history_page(active, args))
+        elif url.path == "/api/history/event":
+            self._json(workspace.history_event(active, args))
         elif url.path == "/api/contact":
             self._json(active.detail(args.get("id", "")))
         else:

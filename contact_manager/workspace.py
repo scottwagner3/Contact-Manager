@@ -8,10 +8,10 @@ import unicodedata
 from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 
-from . import email_rules, name_rules, phone_rules, remaining_rules, review, working
+from . import email_rules, history, merge_actions, name_rules, phone_rules, remaining_rules, review, working
 from .cleanup import Engine
 from .contact_fields import split_value, unescape
-from .storage import ImportSetup, Snapshot, Vault
+from .storage import ImportSetup, Snapshot, Vault, validate_filename
 from .vcf import Card, Property
 
 EDITABLE = working.EDITABLE
@@ -137,7 +137,7 @@ class ActiveSession:
                 "issues": [asdict(issue) for issue in snapshot.issues], "backup_name": snapshot.backup_name,
                 "setup": asdict(self.setup) if self.setup else None,
                 "epoch": self.state.epoch, "modified": self.state.modified, "undoAvailable": self.state.undo_available,
-                "migrationOnly": self.state.migration_only}
+                "migrationOnly": self.state.migration_only, "mergedCount": len(self.state.merged)}
 
     def get_card(self, identifier) -> Card:
         card = self.cards.get(identifier) if isinstance(identifier, str) else None
@@ -184,10 +184,12 @@ class Workspace:
         self.vault = vault
         self.active: ActiveSession | None = None
         self._rows: tuple[dict, ...] = ()
+        self._pairs = None
         self._draft_key = secrets.token_bytes(32)
 
     def _activate(self, state: working.State, setup: ImportSetup | None):
         self.active = ActiveSession.from_state(state, setup)
+        self._pairs = None
         self._rows = review.available(state, review.candidates(state))
         return self.public()
 
@@ -227,6 +229,7 @@ class Workspace:
         self.require_active(identifier)
         self.active = None
         self._rows = ()
+        self._pairs = None
         return {"closed": True}
 
     def review_page(self, active, filters):
@@ -255,6 +258,74 @@ class Workspace:
         active = self.require_active(payload.get("session"))
         state = working.undo(self.vault, active.snapshot.id, payload.get("basis"), self._epoch(payload))
         return self._activate(state, active.setup)
+
+    def _duplicates(self, active):
+        if self._pairs is None:
+            self._pairs = merge_actions.analyze(active.state)
+        return self._pairs
+
+    def duplicate_page(self, active, filters):
+        page = filters.get("page", "1")
+        if not re.fullmatch(r"[1-9][0-9]{0,4}", page):
+            raise WorkspaceError("Choose a valid duplicate page.")
+        analysis = self._duplicates(active)
+        names = {row["id"]: row["name"] for row in active.summaries}
+        start = (int(page) - 1) * 25
+        return {"items": [
+            {"contacts": [{"id": identifier, "name": names[identifier]} for identifier in item.match.contacts],
+             "fingerprint": item.fingerprint, "rules": item.match.rules, "reason": item.match.reason}
+            for item in analysis.pairs[start:start + 25]
+        ], "total": len(analysis.pairs), "pageSize": 25,
+                "noticeCount": len(analysis.notices)}
+
+    def merge_preview(self, payload):
+        active = self.require_active(payload.get("session"))
+        if payload.get("basis") != active.snapshot.sha256 or self._epoch(payload) != active.state.epoch:
+            raise WorkspaceError("The session changed. Refresh the merge preview.", 409)
+        pair = merge_actions.find(self._duplicates(active), payload.get("fingerprint"))
+        return merge_actions.preview(active.state, pair, payload.get("survivor"), payload.get("selections", {}))
+
+    def merge(self, payload):
+        active = self.require_active(payload.get("session"))
+        state = working.transact(self.vault, active.snapshot.id, payload.get("basis"), self._epoch(payload),
+                                 "merge", lambda state: merge_actions.commit(state, payload))
+        return self._activate(state, active.setup)
+
+    def restore(self, payload):
+        active = self.require_active(payload.get("session"))
+        scope, contact = payload.get("scope"), payload.get("contact")
+        if (payload.get("confirmed") is not True or scope not in ("contact", "all")
+                or scope == "contact" and not isinstance(contact, str)
+                or scope == "all" and contact is not None):
+            raise WorkspaceError("Confirm the exact contact or full-session restore.")
+        kind = "restore_contact" if scope == "contact" else "restore_session"
+        state = working.transact(self.vault, active.snapshot.id, payload.get("basis"), self._epoch(payload),
+                                 kind, lambda state: working.restoration(state, contact))
+        return self._activate(state, active.setup)
+
+    def history_page(self, active, filters):
+        return history.page(self.vault, active.snapshot.id, filters)
+
+    def history_event(self, active, filters):
+        return history.event(self.vault, active.snapshot.id, filters)
+
+    def export(self, payload):
+        active = self.require_active(payload.get("session"))
+        if payload.get("basis") != active.snapshot.sha256:
+            raise WorkspaceError("The verified source changed. Refresh the export selection.", 409)
+        scope, selected = payload.get("scope"), payload.get("selected")
+        if (scope not in ("all", "selected") or scope == "all" and selected is not None
+                or scope == "selected" and (not isinstance(selected, list) or not selected
+                    or not all(isinstance(identifier, str) for identifier in selected)
+                    or len(set(selected)) != len(selected))):
+            raise WorkspaceError("Choose all contacts or a nonempty contact selection.")
+        filename = payload.get("filename")
+        validate_filename(filename)
+        result = self.vault.export(active.snapshot.id,
+                                   selected=tuple(selected) if selected is not None else None,
+                                   acknowledge_warnings=payload.get("acknowledgeWarnings") is True,
+                                   expected_epoch=self._epoch(payload))
+        return filename, result
 
     def _stage_token(self, payload):
         serialized = json.dumps({name: payload.get(name) for name in
