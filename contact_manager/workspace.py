@@ -45,7 +45,14 @@ def _parts(prop: Property) -> list[str] | None:
         return None
     # Legacy encoding and explicitly typed/grouped properties can carry
     # serialization requirements which the editor must preserve.
-    if any(key not in {"TYPE", "PREF"} and not (not value and key in {"HOME", "WORK", "PREF", "VOICE", "CELL", "FAX"})
+    value_types = {b"TEXT"}
+    if prop.name in {"TEL", "URL", "IMPP"}:
+        value_types.add(b"URI")
+    if prop.name in {"BDAY", "ANNIVERSARY"}:
+        value_types.update({b"DATE", b"DATE-TIME", b"DATE-AND-OR-TIME"})
+    if any(key not in {"TYPE", "PREF"}
+           and not (key == "VALUE" and value.strip(b'"').upper() in value_types)
+           and not (not value and key in {"HOME", "WORK", "PREF", "VOICE", "CELL", "FAX"})
            for key, value in prop.parameters):
         return None
     if prop.name in PARTS:

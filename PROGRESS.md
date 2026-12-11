@@ -230,3 +230,19 @@ Started from the Milestone 3D merge at `c6790d8`. Added browser uploads to the e
 API requests use a per-launch capability supplied through the private launch URL. The public application shell contains no secret. POST requests additionally require exact origin and host checks and a distinct CSRF token. The browser can validate structured drafts against an original snapshot without persisting changes. Where applicable, draft warnings reuse the existing cleanup engine. A blocking import issue disables staging while keeping the original recoverable.
 
 Six workspace integration tests passed, including authentication, search, malformed imports, migration-only bypass, unchanged encrypted files and exact VCF download/export. The frontend connection, interaction tests and mandatory matrix are next.
+
+### Checkpoint 2 · graphical workspace and browser verification
+
+The React workspace now has a dashboard, session navigation, a source/destination import wizard with real upload progress, and a pageable, sortable, searchable contacts table. Structured drafts support repeated contact channels, addresses, organization units and other supported text fields. Original metadata displays linked/custom labels, identifiers, parameters, unsupported properties and photo provenance. Draft changes and validation warnings belong to the current tab. The saved view and verified original remain authoritative.
+
+| Retained requirements | 4A coverage and boundaries |
+| --- | --- |
+| F001–F002, F004, F012, F021, F114 | Reuses verified encrypted VCF import and exact original download. A blocking issue permits inspection and backup recovery while gating staging. |
+| F013, F019, F024, F057–F060, F115 | Guided source, destination, workflow, filename and suggested session name. Dashboard reopens verified imports, enforces one active session and reports progress and failures. Provider interoperability and migration adapters remain later checks. |
+| F027–F033, F069, F075–F080 | Original IDs and metadata are protected. The editor and contact table support saved details, searchable fields, sort, common columns, contact type and missing-information filters, and staged value/field edits. Spreadsheet coverage, issue/review filters, persistent edits and whole-contact add/delete/duplicate actions are outstanding. |
+| F086–F089, F091, F117 | Light, dark and system themes, responsive layout, keyboard controls, descriptive labels and contextual guidance. Appearance, columns and sorting are preference-only browser storage. Additional platform and assistive technology testing remains outstanding. |
+| Architecture 3, 6–16, 26 | Loopback-only API authenticated with a per-launch capability. POST requires the exact origin and distinct CSRF token. Browser imports go directly to the encrypted vault. Browse and stage operate against a verified, immutable snapshot. Migration-only staging skips optional cleanup analysis. |
+
+A local Chromium interaction test passed on a synthetic encrypted vault, including the unauthenticated app shell, the three-step import, search and filtering, stored metadata markup rendered as text, repeated fields, draft warnings, backup bytes, reopen, theme and mobile layout. The browser run uses the installed Playwright runner without changing application dependencies. The existing frontend type check/build and Python regression suite are mandatory on the three CI platforms.
+
+Cleanup review and approval queues, automated application, persisted decisions, editing transactions, undo/history, duplicate merging and independently validated modified exports remain for 4B/4C. Staging uses snapshot and property references. A future apply operation must reverify the backup and original inputs inside its transaction. Provider verification, Apple Silicon and other browser/assistive technology combinations remain unverified.

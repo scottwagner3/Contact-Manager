@@ -17,8 +17,6 @@ class ServerTests(unittest.TestCase):
         thread.start()
         cls.addClassCleanup(thread.join, 5)
         cls.addClassCleanup(cls.server.shutdown)
-        connection = HTTPConnection(*cls.server.server_address, timeout=5)
-        connection.close()
         cls.session = cls.server.session
 
     def request(self, path, headers=None, method="GET"):
