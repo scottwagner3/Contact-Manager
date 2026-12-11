@@ -129,16 +129,21 @@ def candidates(state: working.State) -> dict[str, Candidate]:
     for record, findings in zip(records, engine().scan_session(record.card for record in records), strict=True):
         for finding in findings:
             row = _row(record.id, record.card, state.revisions.get(record.id, 0), finding)
-            if decision := state.decisions.get(row["id"]):
+            decision = state.decisions.get(row["id"])
+            if decision and decision["status"] in {"rejected", "skipped"}:
                 row["status"] = decision["status"]
             result[row["id"]] = Candidate(row, finding)
     return result
 
 
+def _approval_id(row: dict) -> str:
+    return f'{row["id"]}:accepted:{row["revision"]}'
+
+
 def available(state: working.State, found: dict[str, Candidate]) -> tuple[dict, ...]:
     rows = [candidate.row for candidate in found.values()]
-    rows.extend(decision for key, decision in state.decisions.items()
-                if key not in found and decision["status"] == "accepted")
+    rows.extend({**decision, "id": _approval_id(decision)} for decision in state.decisions.values()
+                if decision["status"] == "accepted")
     return tuple(rows)
 
 
@@ -184,7 +189,7 @@ def update(state: working.State, identifiers, status, choice, revisions) -> work
     decisions = {}
     for key in identifiers:
         candidate = found.get(key)
-        if not candidate or candidate.row["status"] == "accepted":
+        if not candidate:
             raise StorageError("A finding changed or was resolved. Refresh the review queue.")
         row = candidate.row
         contact, rev = row["contact"], row["revision"]
@@ -195,5 +200,14 @@ def update(state: working.State, identifiers, status, choice, revisions) -> work
                 raise StorageError("Approve one eligible suggestion per contact. Resolve choices individually.")
             updates[contact] = _apply(cards[contact], candidate.finding, choice)
             expected[contact] = rev
-        decisions[key] = {**row, "status": status, "choice": choice if status == "accepted" else None}
+        previous = state.decisions.get(key)
+        if previous and previous["status"] == "accepted":
+            # Preserve approvals stored under the plain fingerprint by earlier builds.
+            decisions[_approval_id(previous)] = previous
+        if status == "accepted":
+            decisions[_approval_id(row)] = {**row, "status": status, "choice": choice}
+            if previous:
+                decisions[key] = None
+        else:
+            decisions[key] = {**row, "status": status, "choice": None}
     return working.Update(updates, decisions, expected)

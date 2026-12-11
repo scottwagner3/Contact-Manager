@@ -278,3 +278,9 @@ The dashboard shows categorized pending and skipped findings plus approval and r
 The synthetic Chromium flow verifies approval, skip and reject filters, drafting and saving, exact original download, encrypted session reopen and sequential undo. The local Python suite ran 134 tests with 133 passes and the expected Linux native credential-store skip. The frontend type check and build passed. Cross-platform verification is tracked in the review PR.
 
 Interactive duplicate merges, full filtering and inspection of history, independent modified-export validation, Excel, provider-adapter verification, Apple Silicon and broader browser accessibility validation remain outstanding. The implementation adds no application dependency.
+
+### Independent review follow-up for PR #8
+
+A finding emitted by the current rules becomes actionable when a manual edit recreates it, even if its evidence fingerprint matches an earlier approval. Accepted occurrences are recorded per contact revision. They remain visible in the accepted queue and in encrypted changeset history alongside any recurring pending finding. Rejections and skips continue to follow unchanged evidence. Approving a dismissed finding clears its current dismissal, and sequential undo restores the previous decision and values atomically.
+
+Two synthetic regressions cover repeated approval across reopen, preservation of unrelated rejection and skip decisions, both approval events in history, sequential undo, exact original export after restoration, and undo of a prior skip. The frontend build and Chromium working-contact flow passed. The local Python suite reported 135 passes and the expected Linux native-credential skip. PR #8 tracks cross-platform verification for this follow-up.
