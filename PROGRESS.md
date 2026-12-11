@@ -130,3 +130,82 @@ Pair previews account for every original property by contact ID and position. Ex
 Added R047 for redundant business-only names, R109 and R122 for exact repeats with matching metadata, and R154 for repeated known singleton properties. R052 supplies a review choice only for corroborated business spelling variants. R143 exposes collisions and blocks unsafe UID decisions; rewriting provider UIDs requires reference resolution. The scan reports overlapping writes or source dependencies and escalates automatic candidates that need review. Indexes bound both overused keys and contacts that accumulate many possible partners.
 
 The full Linux suite ran 118 tests. 117 passed and the platform-native credential-store test was skipped. Integration exercises existing rules, conflicting birthday and UID evidence, report privacy, and unchanged catalog, encrypted backup and independently verified export. The full rule inventory, scale benchmark and cross-platform CI remain at this checkpoint.
+
+### Cleanup rule inventory against the initial-release scope
+
+The statuses below describe the read-only processing and review layer. **Implemented** means the retained behavior is represented at this layer, including preservation-only rules. **Partial** identifies bounded coverage or a dependency beyond this layer. **Deferred** follows the initial-release overlay. **Outstanding** denotes retained behavior still awaiting its roadmap milestone. Any accepted change, rejection history, undo and export of edited records require the Milestone 4 workflow and its integrity gates.
+
+| Rule IDs | Status | Coverage and limits |
+| --- | --- | --- |
+| R001–R008 | Partial | Proposals cover bounded casing, spacing, affixes, split/reversed names, explicit nicknames and supported punctuation conventions. Ambiguous spelling and combined names stay for review. |
+| R009 | Implemented | Last-name review exempts business-only names and supported mononyms. |
+| R010 | Partial | Review or approval for selected standalone decorations; preserve ambiguous characters. |
+| R011–R013 | Partial | Safe NANP and locale-evidenced phone parsing, international formatting and dialing-prefix review; unresolved dialing semantics are preserved. |
+| R014–R018 | Implemented | Preserve calling codes and extensions, check supported lengths and validity, and compare supported equivalent numbers with metadata. |
+| R019–R023 | Partial | Bounded list separation, explicit note extraction, standard labels, safe vanity conversion and syntax review. |
+| R024–R025 | Implemented | Preserve phone omission and flag recognized shared identities. |
+| R026–R028 | Implemented | Trim supported email syntax and apply domain/local-case gates. Custom-domain username changes need approval. |
+| R029–R032 | Partial | Only known or corroborated spelling/delimiter repairs and safe surrounding spaces. |
+| R033–R035 | Implemented | Compare parsed identities with labels and review unambiguous lists. |
+| R036–R039 | Partial | Extraction is limited to labeled note lines. Normalize standard labels and warn on unsupported syntax or recognized shared addresses. |
+| R040–R041 | Implemented | Preserve absent addresses and plus aliases. |
+| R042–R046 | Partial | Explicit business labels, kinds, suffixes and supported separations. Advanced detection is deferred by decision 11. |
+| R047 | Partial | Redundancy preview requires an explicit organization and exact corroboration by both display and organization fields. |
+| R048–R050 | Partial | Explicit title and organization unit patterns and corroborated generic casing. Advanced extraction is deferred by decision 22. |
+| R051 | Implemented | Preserve acronyms and brand casing. |
+| R052–R056 | Partial | Same-location/phone organization spelling choices, explicit location and note evidence, bounded offline domain inference and ambiguity review. Broad business inference is deferred. |
+| R057 | Implemented | Preserve and exempt established business-only cards. |
+| R058 | Partial | Trim outer ASCII spacing and require display corroboration to collapse internal spaces. |
+| R059 | Implemented | Preserve legal suffix spelling. |
+| R060–R070 | Partial | Local formatting and validation of supported Canadian and US civic address syntax. Preserve foreign or unresolved fields under decisions 17–18. |
+| R071–R078 | Partial | Local syntax checks, bounded rearrangement, unit and note proposals, metadata-aware equivalence, and manual review of incomplete addresses. External lookup and geographic disambiguation remain deferred. |
+| R079–R083 | Implemented | Preserve rural, foreign, empty and shared locations; normalize supported standard labels. |
+| R084 | Partial | Detect exact ordered logical properties and provide a two-source preview. Applying the merge, provenance history and sequential undo require Milestone 4. |
+| R085–R087 | Implemented | Same-name phone/email corroboration or manual review for conflicting coordinates. |
+| R088–R092 | Partial | Differing names need direct evidence; preserve explicit shared-home labels. Use explicit nickname, one bounded spelling difference or exact field reversal. Advanced nickname matching remains deferred. |
+| R093–R099 | Implemented | Review complementary information and preserve unique fields, both phones, competing addresses, birthdays, distinct notes and photo alternatives. |
+| R100 | Partial | Business pair requires an explicitly identified business, one complete matching location and a direct phone. Unresolved branches stay separate. |
+| R101–R102 | Implemented | Preserve distinct locations and personal/business overlap. |
+| R103 | Partial | Direct pair review and fresh analysis only. Group merging remains deferred. Large shared keys and high-degree contacts require manual review. |
+| R104 | Implemented | Preserve custom, grouped and labeled properties and expose conflicting alternatives. |
+| R105 | Partial | Caller-held decline fingerprints are invalidated by changed pair inputs or competing candidates. The CLI has no decision workflow or persisted decisions. |
+| R106–R107 | Partial | Recognize supported HTTP(S) values and explicit website note labels, with metadata and note retention gates. |
+| R108–R109 | Implemented | Preserve scheme-less websites; propose removal only for exact ungrouped repeated properties with matching metadata. |
+| R110 | Deferred | Birthday extraction from notes. |
+| R111–R113 | Partial | Preserve partial dates and flag ambiguous or impossible values in supported calendar forms. |
+| R114–R116 | Deferred | Anniversary and relationship extraction; preserve existing data. |
+| R117–R118 | Partial | Explicit social URL note lines and recognized standard labels. Destination-specific social mapping awaits migration support. |
+| R119 | Implemented | Preserve meaningful custom labels. |
+| R120–R121 | Partial | Mobile is the configured preview default for supported unlabeled phone properties; explicit standard/link label conflicts require review. |
+| R122–R123 | Partial | Propose removal of exact repeated note properties or safe single-line trailing spacing. Interior text and repeating paragraphs are preserved. |
+| R124 | Implemented | Preserve original unsupported properties. |
+| R125–R128 | Partial | Remove only safe optional empties in previews; flag supported multiple date values; preview supported display updates and ordering. |
+| R129–R130 | Implemented | Originals and previews preserve group membership, source ordering and primary metadata. |
+| R131–R137 | Partial | Flag inspectable sparse records and explicit placeholders. Preview only corroborated punctuation/control character changes. Record deletion and note-only actions require Milestone 4. |
+| R138–R142 | Partial | Flag selected encoding symptoms and enforce existing quarantine and mixed-version warnings. Encoding and malformed-record repairs remain deferred. |
+| R143 | Partial | Report shared provider identifiers and preserve all references for review. Replacement requires proving reference safety in the editing workflow, including external references. |
+| R144 | Implemented | Internal stable IDs stay independent of provider UIDs. |
+| R145–R146 | Partial | Preview a missing display only on inspectable cards. Photo corruption review checks supported embedded headers, with photo-only choices where safe. |
+| R147 | Deferred | Photo compression. |
+| R148–R151 | Implemented | Preserve embedded photos, remote references, timestamps and apparently stale values. |
+| R152–R154 | Partial | Flag selected custom metadata risks, oversized values and repeated known singletons. Preserve the original positions and values for review. |
+| R155 | Outstanding | Destination-dependent warnings require Milestone 7 adapters and validation. |
+
+The resulting proposals are snapshots of original inputs, including exact metadata and internal source positions. A later change requires fresh analysis. Findings that share a write target or depend on a proposed change carry `blocked_by` rule IDs. Choose one supported proposal and revalidate before another decision. Some equivalent changes can also require review because the planner does not automatically compose them. Apple Silicon and provider interoperability still need validation.
+
+### Checkpoint 3: validation and scale baseline
+
+The combined synthetic regressions cover identical and probable duplicates, unsafe transitive chains, household and business boundaries, varied input metadata, conflicts, and stale findings. The standalone scan still checks quarantine and original backup integrity. The final local Linux run covered all 118 Python tests, with 117 passes and the expected platform-native credential-store skip. No dependencies or lockfiles changed. GitHub CI tracks the complete Linux, Windows and macOS Intel matrix for the review branch.
+
+`python -m tools.benchmark_duplicates` measures detection and preview after parsing; elapsed times include Python allocation tracing. The memory values are peak Python allocations during analysis and exclude the parsed fixture. Sparse input has one directly evidenced pair per ten contacts. Crowded input puts all records on the same name and email key. These measurements are a baseline for the synthetic shapes, including their candidate-count bounds.
+
+| Contacts | Sparse seconds | Sparse MiB | Compared pairs | Crowded seconds | Crowded MiB | Compared pairs |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 0.003 | 0.02 | 1 | 0.019 | 0.10 | 45 |
+| 100 | 0.024 | 0.21 | 10 | 0.016 | 0.17 | 0 |
+| 500 | 0.118 | 1.04 | 50 | 0.081 | 0.82 | 0 |
+| 2,500 | 0.586 | 4.95 | 250 | 0.465 | 4.09 | 0 |
+| 10,000 | 2.588 | 20.07 | 1,000 | 1.867 | 16.78 | 0 |
+| 50,000 | 12.930 | 99.96 | 5,000 | 10.376 | 85.00 | 0 |
+
+The crowded 50,000-contact case emitted 50,000 value-free review notices. Groups above 24 contacts and contacts reaching 24 candidate partners use bounded review. Real-world latency, large-photo workloads and provider behavior still need validation. The CLI accepts stricter modes for matching rules. Mandatory preview conflict and UID safeguards remain active regardless of matching preferences.
