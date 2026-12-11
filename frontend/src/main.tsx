@@ -1,17 +1,19 @@
 import {useEffect, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
-import {api, errorMessage, providers, readPref, writePref,
-  type Active, type Contact, type Draft, type Home, type List, type ReviewRow, type Setup} from "./api";
+import {api, errorMessage, formatDate, providers, readPref, type Active, type Contact, type Display, type Draft,
+  type Home, type List, type Overrides, type ReviewRow, type SettingsChange, type Setup} from "./api";
 import {Editor, emptyDraft} from "./editor";
 import {Review, ReviewStats} from "./review";
 import {Duplicates, ExportContacts, History} from "./session_tools";
 import {Spreadsheets} from "./spreadsheet";
+import {SettingsPanel} from "./settings";
+import {StoragePanel} from "./storage";
 import "./styles.css";
 
-type Page = "dashboard" | "contacts" | "import" | "review" | "duplicates" | "history" | "export" | "spreadsheet";
+type Page = "dashboard" | "contacts" | "import" | "review" | "duplicates" | "history" | "export" | "spreadsheet" | "settings" | "storage";
 const titles: Record<Page, string> = {dashboard: "Dashboard", contacts: "Contacts", import: "Import vCard",
   review: "Cleanup review", duplicates: "Duplicates", history: "Change history", export: "Export vCard",
-  spreadsheet: "Excel and CSV"};
+  spreadsheet: "Excel and CSV", settings: "Settings", storage: "Storage and recovery"};
 const descriptions = {dashboard: "Manage your verified imports and saved sessions.",
   contacts: "Browse your working contacts and stage edits.",
   import: "Choose a source and keep a verified copy of the original.",
@@ -19,8 +21,25 @@ const descriptions = {dashboard: "Manage your verified imports and saved session
   duplicates: "Review and resolve directly supported pairs.",
   history: "Inspect the session’s saved changes and reversals.",
   export: "Export all active contacts or an explicit selection.",
-  spreadsheet: "Download contact data or review changes from a workbook."};
-const themeOptions = ["system", "light", "dark"];
+  spreadsheet: "Download contact data or review changes from a workbook.",
+  settings: "Manage the Standard profile, session overrides and display preferences.",
+  storage: "Manage saved sessions and recover verified original backups."};
+
+async function connect() {
+  const home = await api.connect();
+  if (home.settings.revision) return home;
+  const theme = readPref("theme", "");
+  const sort = readPref("sort", "");
+  const columns = readPref("columns", "missing");
+  const display: Partial<Display> = {};
+  if (theme === "system" || theme === "dark" || theme === "light") display.theme = theme;
+  if (/^(name|organization|email):(asc|desc)$/.test(sort)) display.sort = sort;
+  if (columns !== "missing") display.columns = [...new Set(columns.split(",").filter(value =>
+    ["email", "phone", "organization"].includes(value)))];
+  if (!Object.keys(display).length) return home;
+  try {return {...home, ...await api.saveSettings(home.settings, {display})};}
+  catch {return api.home();}
+}
 
 function App() {
   const [home, setHome] = useState<Home | null>(null);
@@ -28,7 +47,7 @@ function App() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [theme, setTheme] = useState(() => readPref("theme", "system"));
+  const [settingsDirty, setSettingsDirty] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [selected, setSelected] = useState<Contact | null>(null);
   const [reviewContact, setReviewContact] = useState("");
@@ -46,17 +65,18 @@ function App() {
   useEffect(() => {
     let cancelled = false;
     setError("");
-    api.connect().then(value => {if (!cancelled) setHome(value);}).catch(failure => {
+    connect().then(value => {if (!cancelled) setHome(value);}).catch(failure => {
       if (!cancelled) setError(errorMessage(failure));
     });
     return () => {cancelled = true;};
   }, [retry]);
 
   useEffect(() => {
-    const selectedTheme = themeOptions.includes(theme) ? theme : "system";
-    document.documentElement.dataset.theme = selectedTheme;
-    writePref("theme", selectedTheme);
-  }, [theme]);
+    const display = home?.settings.display;
+    document.documentElement.dataset.theme = display?.theme ?? "system";
+    document.documentElement.dataset.text = display?.textSize ?? "standard";
+    document.documentElement.dataset.contrast = display?.contrast ?? "standard";
+  }, [home?.settings.display]);
 
   useEffect(() => {
     currentSession.current = active?.id;
@@ -67,27 +87,29 @@ function App() {
   }, [page]);
 
   useEffect(() => {
-    if (!draftCount && !importing) return;
+    if (!draftCount && !importing && !settingsDirty) return;
     const beforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", beforeUnload);
     return () => window.removeEventListener("beforeunload", beforeUnload);
-  }, [draftCount, importing]);
+  }, [draftCount, importing, settingsDirty]);
 
   function navigate(next: Page) {
     if (importing) return;
+    if (page === "settings" && next !== page && settingsDirty && !window.confirm("Leave settings and discard unsaved profile changes?")) return;
     setNotice("");
     setError("");
     setPage(next);
   }
 
   async function refreshAfterImport(imported: Active) {
-    setHome(previous => ({
+    setHome(previous => previous ? ({...previous,
       active: imported,
-      sessions: [imported, ...(previous?.sessions ?? []).filter(saved => saved.id !== imported.id)],
-    }));
+      recentSession: imported.id,
+      sessions: [imported, ...previous.sessions.filter(saved => saved.id !== imported.id)],
+    }) : previous);
     setNotice("Import finished. The original backup was verified.");
     setPage("dashboard");
   }
@@ -103,7 +125,8 @@ function App() {
 
   function saved(updated: Active, message: string) {
     if (currentSession.current !== updated.id) return;
-    setHome(previous => previous ? {...previous, active: updated} : previous);
+    setHome(previous => previous ? {...previous, active: updated,
+      sessions: previous.sessions.map(item => item.id === updated.id ? {...item, contacts: updated.contacts} : item)} : previous);
     setNotice(message);
   }
 
@@ -127,6 +150,18 @@ function App() {
 
   function refresh() {
     return run(async () => {setHome(await api.home());});
+  }
+
+  async function persistSettings(changes: SettingsChange, apply?: Active) {
+    if (!home) return;
+    const result = await api.saveSettings(home.settings, changes, apply);
+    setHome(previous => previous ? {...previous, ...result} : previous);
+  }
+
+  async function persistOverrides(overrides: Overrides, adopt: boolean) {
+    if (!active || !home) return;
+    const updated = await api.sessionSettings(active, home.settings.revision, overrides, adopt);
+    setHome(previous => previous?.active?.id === updated.id ? {...previous, active: updated} : previous);
   }
 
   function openHistory(contact = "") {
@@ -177,38 +212,45 @@ function App() {
     </div>
   </main>;
 
-  return <div className="app-shell">
+  return <div className="app-shell" data-sidebar={home.settings.display.sidebar}>
     <a className="skip" href="#main">Skip to workspace</a>
     <aside className="sidebar">
       <div className="brand"><span className="brand-icon" aria-hidden="true">C</span><span>Contact Manager</span></div>
       <nav aria-label="Workspace">
         <button aria-current={page === "dashboard" ? "page" : undefined} disabled={importing} onClick={() => navigate("dashboard")}>
-          <span aria-hidden="true" className="nav-symbol">⌂</span>Dashboard</button>
+          <span aria-hidden="true" className="nav-symbol">⌂</span><span className="nav-text">Dashboard</span></button>
         <button aria-current={page === "contacts" ? "page" : undefined} disabled={!active || importing} onClick={() => navigate("contacts")}>
-          <span aria-hidden="true" className="nav-symbol">▤</span>Contacts</button>
+          <span aria-hidden="true" className="nav-symbol">▤</span><span className="nav-text">Contacts</span></button>
         <button aria-current={page === "review" ? "page" : undefined}
           disabled={!active || active.migrationOnly || active.issues.some(issue => issue.blocking) || importing}
           onClick={() => openReview()}>
-          <span aria-hidden="true" className="nav-symbol">✓</span>Cleanup review</button>
+          <span aria-hidden="true" className="nav-symbol">✓</span><span className="nav-text">Cleanup review</span></button>
         <button aria-current={page === "duplicates" ? "page" : undefined}
           disabled={!active || active.migrationOnly || active.issues.some(issue => issue.blocking) || importing}
           onClick={() => navigate("duplicates")}>
-          <span aria-hidden="true" className="nav-symbol">≈</span>Duplicates</button>
+          <span aria-hidden="true" className="nav-symbol">≈</span><span className="nav-text">Duplicates</span></button>
         <button aria-current={page === "history" ? "page" : undefined} disabled={!active || importing}
           onClick={() => openHistory()}>
-          <span aria-hidden="true" className="nav-symbol">◷</span>Change history</button>
+          <span aria-hidden="true" className="nav-symbol">◷</span><span className="nav-text">Change history</span></button>
         <button aria-current={page === "export" ? "page" : undefined} disabled={!active || importing}
           onClick={() => navigate("export")}>
-          <span aria-hidden="true" className="nav-symbol">↓</span>Export vCard</button>
+          <span aria-hidden="true" className="nav-symbol">↓</span><span className="nav-text">Export vCard</span></button>
         <button aria-current={page === "spreadsheet" ? "page" : undefined} disabled={importing}
           onClick={() => navigate("spreadsheet")}>
-          <span aria-hidden="true" className="nav-symbol">▦</span>Excel and CSV</button>
+          <span aria-hidden="true" className="nav-symbol">▦</span><span className="nav-text">Excel and CSV</span></button>
         <button aria-current={page === "import" ? "page" : undefined} disabled={!!active || importing} onClick={() => navigate("import")}>
-          <span aria-hidden="true" className="nav-symbol">＋</span>Import vCard</button>
+          <span aria-hidden="true" className="nav-symbol">＋</span><span className="nav-text">Import vCard</span></button>
+        <button aria-current={page === "settings" ? "page" : undefined} disabled={importing} onClick={() => navigate("settings")}>
+          <span aria-hidden="true" className="nav-symbol">⚙</span><span className="nav-text">Settings</span></button>
+        <button aria-current={page === "storage" ? "page" : undefined} disabled={importing} onClick={() => navigate("storage")}>
+          <span aria-hidden="true" className="nav-symbol">□</span><span className="nav-text">Storage and recovery</span></button>
       </nav>
       <div className="sidebar-bottom">
         <label className="field theme">Appearance
-          <select aria-label="Appearance" value={theme} onChange={event => setTheme(event.target.value)}>
+          <select aria-label="Appearance" value={home.settings.display.theme} disabled={busy} onChange={event => {
+            const theme = event.target.value as Display["theme"];
+            void run(() => persistSettings({display: {theme}}));
+          }}>
             <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
           </select>
         </label>
@@ -234,7 +276,7 @@ function App() {
             setNotice("Verified original backup downloaded.");
           })} open={identifier => run(async () => {
             const opened = await api.open(identifier);
-            setHome(previous => previous ? {...previous, active: opened} : previous);
+            setHome(previous => previous ? {...previous, active: opened, recentSession: opened.id} : previous);
             setNotice("Saved session reopened from its verified backup.");
           })} />}
         {page === "review" && active && !active.migrationOnly && <Review key={active.id} active={active}
@@ -248,12 +290,17 @@ function App() {
             saved(updated, "Contacts merged. Duplicate candidates were recomputed.");
           }}/>}
         {page === "history" && active && <History key={active.id + ":" + historyContact} active={active}
-          contact={historyContact} busy={busy} undo={undo} restore={() => restore()}/>}
+          contact={historyContact} busy={busy} undo={undo} restore={() => restore()} dateFormat={home.settings.display.dateFormat}/>}
         {page === "export" && active && <ExportContacts key={active.id} active={active} refresh={refresh}/>}
         {page === "spreadsheet" && <Spreadsheets key={active?.id ?? "template"} active={active} hasDrafts={!!draftCount}
           saved={(updated, message) => {setSelected(null); saved(updated, message);}} started={refreshAfterImport}
           refresh={refresh} setWorking={setImporting}/>}
+        {page === "settings" && <SettingsPanel key={active?.id ?? "standard"} settings={home.settings} active={active}
+          save={persistSettings} saveSession={persistOverrides} dirty={setSettingsDirty} refresh={refresh}/>}
+        {page === "storage" && <StoragePanel settings={home.settings} active={active} refresh={refresh}
+          retention={days => persistSettings({retentionDays: days})}/>}
         {page === "contacts" && active && <Contacts key={active.id} active={active} selected={selected}
+          display={home.settings.display} saveDisplay={display => run(() => persistSettings({display}))} settingsBusy={busy}
           select={contact => {setSelected(contact); setHighlighted([]);}}
           highlighted={highlighted} reviewContact={id => openReview("", id)} historyContact={openHistory} restoreContact={restore}
           onSaved={updated => saved(updated, "Contact saved and findings rechecked.")}
@@ -267,16 +314,13 @@ function App() {
   </div>;
 }
 
-function prettyDate(value: string) {
-  return new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"}).format(new Date(value));
-}
-
 function Dashboard({home, busy, draftCount, onImport, browse, review, undo, close, download, open}: {
   home: Home; busy: boolean; draftCount: number; onImport: () => void; browse: () => void;
   close: () => void; download: () => void; open: (id: string) => void;
   review: (category?: string) => void; undo: () => void;
 }) {
   const {active, sessions} = home;
+  const recent = !active ? sessions.find(item => item.id === home.recentSession && item.backup_available !== false) : undefined;
   const blocking = active?.issues.some(issue => issue.blocking) ?? false;
   return <>
     <dl className="stats">
@@ -314,6 +358,7 @@ function Dashboard({home, busy, draftCount, onImport, browse, review, undo, clos
           <div className="empty-icon" aria-hidden="true">＋</div>
           <h3>No session is open</h3>
           <p>Import a vCard to start browsing, or open a saved session.</p>
+          {recent && <button className="primary" disabled={busy} onClick={() => open(recent.id)}>Resume last session</button>}
           <button className="secondary" onClick={onImport}>Import a vCard</button>
         </div>}
       </section>
@@ -321,9 +366,10 @@ function Dashboard({home, busy, draftCount, onImport, browse, review, undo, clos
         <h2>Saved sessions</h2>
         {sessions.length ? <ul className="sessions">{sessions.map(session => <li key={session.id}>
           <div><strong>{session.setup?.name || session.filename}</strong>
-            <p>{session.contacts.toLocaleString()} contacts · {prettyDate(session.imported_at)}</p></div>
+            <p>{session.contacts.toLocaleString()} contacts · {formatDate(session.imported_at, home.settings.display.dateFormat, true)}
+              {session.backup_available === false && <> · Original backup missing</>}</p></div>
           {session.id === active?.id ? <span className="badge success">Open</span> :
-            <button className="secondary" disabled={busy || !!active} onClick={() => open(session.id)}>Open</button>}
+            <button className="secondary" disabled={busy || !!active || session.backup_available === false} onClick={() => open(session.id)}>Open</button>}
         </li>)}</ul> : <p className="muted">Verified imports will appear here.</p>}
         {!!active && sessions.length > 1 && <p className="muted small">Close the current session to open another.</p>}
       </section>
@@ -405,17 +451,17 @@ function Importer({onImported, setImporting}: {onImported: (active: Active) => P
   </section>;
 }
 
-function Contacts({active, selected, select, draft, flags, update, onSaved, highlighted, reviewContact, historyContact, restoreContact}: {
+function Contacts({active, selected, select, draft, flags, update, onSaved, highlighted, reviewContact, historyContact, restoreContact,
+  display, saveDisplay, settingsBusy}: {
   active: Active; selected: Contact | null; select: (value: Contact | null) => void;
   draft: Draft; flags: Record<string, Draft>; update: (draft: Draft) => void;
   onSaved: (session: Active) => void; highlighted: number[]; reviewContact: (id: string) => void;
   historyContact: (id: string) => void; restoreContact: (id: string) => void;
+  display: Display; saveDisplay: (changes: Partial<Display>) => Promise<void>; settingsBusy: boolean;
 }) {
-  const cachedSort = readPref("sort", "name:asc");
-  const [sort, setSort] = useState(/^(name|organization|email):(asc|desc)$/.test(cachedSort) ? cachedSort : "name:asc");
+  const {sort, columns} = display;
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
-  const [columns, setColumns] = useState(() => readPref("columns", "email,phone").split(","));
   const [page, setPage] = useState(1);
   const [list, setList] = useState<List | null>(null);
   const [loading, setLoading] = useState(true);
@@ -439,8 +485,7 @@ function Contacts({active, selected, select, draft, flags, update, onSaved, high
 
   function toggleColumn(name: string) {
     const next = columns.includes(name) ? columns.filter(col => col !== name) : [...columns, name];
-    setColumns(next);
-    writePref("columns", next.join(","));
+    void saveDisplay({columns: next});
   }
 
   return <div className={selected ? "contacts-layout with-editor" : "contacts-layout"}>
@@ -452,18 +497,19 @@ function Contacts({active, selected, select, draft, flags, update, onSaved, high
           <option value="all">All contacts</option><option value="person">People</option><option value="business">Businesses</option>
           <option value="other">Other contact types</option><option value="missing-email">Missing email</option><option value="missing-phone">Missing phone</option>
         </select></label>
-        <label className="field">Sort<select aria-label="Sort" value={sort} onChange={event => {
-          setSort(event.target.value); writePref("sort", event.target.value); setPage(1);
+        <label className="field">Sort<select aria-label="Sort" value={sort} disabled={settingsBusy} onChange={event => {
+          void saveDisplay({sort: event.target.value}); setPage(1);
         }}>
           <option value="name:asc">Name A–Z</option><option value="name:desc">Name Z–A</option>
           <option value="organization:asc">Organization</option><option value="email:asc">Email</option>
+          <option value="organization:desc">Organization descending</option><option value="email:desc">Email descending</option>
         </select></label>
       </div>
       <div className="list-status">
         <p role="status">{loading ? "Loading contacts…" : error ? "Contacts unavailable" : `${list?.total ?? 0} contacts`}</p>
         <details className="columns"><summary>Columns</summary>
           {["email", "phone", "organization"].map(name => <label key={name}>
-            <input type="checkbox" checked={columns.includes(name)} onChange={() => toggleColumn(name)}/> {name}
+            <input type="checkbox" checked={columns.includes(name)} disabled={settingsBusy} onChange={() => toggleColumn(name)}/> {name}
           </label>)}
         </details>
       </div>

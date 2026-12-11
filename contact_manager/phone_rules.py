@@ -220,7 +220,9 @@ def _fallback_number(dial, alternate_regions):
     for region in alternate_regions:
         metadata = phone.PhoneMetadata.metadata_for_region(region)
         prefix = re.compile(metadata.international_prefix) if metadata and metadata.international_prefix else None
-        if not _has_dialing_prefix(dial, prefix) and (number := _national(dial, region)):
+        if _has_dialing_prefix(dial, prefix):
+            return None
+        if number := _national(dial, region):
             matches[phone.format_number(number, phone.PhoneNumberFormat.E164)] = number
     return next(iter(matches.values())) if len(matches) == 1 else None
 

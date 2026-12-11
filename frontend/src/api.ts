@@ -1,9 +1,23 @@
 export type Setup = {name: string; source: string; destination: string; intent: "cleanup" | "migration" | "combined"};
-export type Saved = {id: string; filename: string; imported_at: string; contacts: number; setup: Setup | null};
+export type Saved = {id: string; filename: string; imported_at: string; contacts: number; setup: Setup | null; backup_available?: boolean};
 export type Issue = {code: string; line: number; blocking: boolean};
 export type ReviewCounts = {pending: number; accepted: number; rejected: number; skipped: number; categories: Record<string, number>};
 export type Active = Saved & {name: string; basis: string; backup_name: string; issues: Issue[];
-  epoch: number; modified: boolean; mergedCount: number; undoAvailable: boolean; migrationOnly: boolean; review: ReviewCounts};
+  epoch: number; modified: boolean; mergedCount: number; undoAvailable: boolean; migrationOnly: boolean;
+  preferences: {standard: Profile; overrides: Overrides; effective: Profile}; review: ReviewCounts};
+export type Mode = "A" | "P" | "M" | "I";
+export type Profile = {name_order: string | null; phone_format: string; phone_region: string | null;
+  alternate_regions: string[]; region_style: string; street_style: string; modes: Record<string, Mode>};
+export type Overrides = Partial<Omit<Profile, "modes">> & {modes?: Record<string, Mode | null>};
+export type Display = {theme: "system" | "light" | "dark"; textSize: "standard" | "large";
+  contrast: "standard" | "high"; sidebar: "expanded" | "compact"; columns: string[]; sort: string;
+  dateFormat: "system" | "ymd" | "mdy" | "dmy"};
+export type Settings = {revision: number; standard: Profile; display: Display; retentionDays: number; regionConfirmed: boolean};
+export type SettingsChange = Partial<Omit<Settings, "revision" | "display">> & {display?: Partial<Display>};
+export type RuleSpec = {id: string; category: string; default: Mode; allowed: Mode[]};
+export type SettingsInfo = {settings: Settings; rules: RuleSpec[]; regions: string[]};
+export type StorageInfo = {sessions: Saved[]; retentionDays: number;
+  backups: {id: string; filename: string | null; imported_at: string | null; due: boolean; available: boolean}[]};
 export type Decision = "accepted" | "rejected" | "skipped";
 export type ReviewRow = {id: string; contact: string; contactName: string; revision: number; rule: string;
   category: string; reason: string; confidence: string; mode: "A" | "P" | "M"; blockedBy: string[];
@@ -30,7 +44,7 @@ export type HistoryPage = {events: HistoryEvent[]; total: number; pageSize: numb
 export type HistoryDetail = HistoryEvent & {pageSize: number; page: number; decisions: HistoricalDecision[][];
   contacts: {contact: string; name: string; before: PropertyPreview[]; after: PropertyPreview[];
              beforeSurvivor: string | null; afterSurvivor: string | null}[]};
-export type Home = {active: Active | null; sessions: Saved[]};
+export type Home = {active: Active | null; sessions: Saved[]; recentSession: string | null; settings: Settings};
 export type Contact = {id: string; name: string; organization: string; phone: string; email: string; kind: string};
 export type List = {contacts: Contact[]; total: number; page: number; pageSize: number};
 export type Field = {
@@ -57,8 +71,14 @@ export function readPref(key: string, fallback: string) {
   try { return localStorage.getItem("cm-" + key) ?? fallback; } catch { return fallback; }
 }
 
-export function writePref(key: string, value: string) {
-  try { localStorage.setItem("cm-" + key, value); } catch { /* Optional browser preference. */ }
+export function formatDate(value: string, order: Display["dateFormat"], time = false) {
+  const date = new Date(value);
+  if (order === "system") return time ? date.toLocaleString() : date.toLocaleDateString();
+  const year = String(date.getFullYear());
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  const text = order === "ymd" ? `${year}-${month}-${day}` : order === "mdy" ? `${month}/${day}/${year}` : `${day}/${month}/${year}`;
+  return time ? `${text} ${date.toLocaleTimeString()}` : text;
 }
 
 function accessToken() {
@@ -131,6 +151,24 @@ export const api = {
     return api.home();
   },
   async home(): Promise<Home> { return (await request("/api/workspace")).json(); },
+  async settings(signal: AbortSignal): Promise<SettingsInfo> { return (await request("/api/settings", undefined, signal)).json(); },
+  async saveSettings(settings: Settings, changes: SettingsChange, apply?: Active): Promise<{settings: Settings; active: Active | null}> {
+    return (await request("/api/settings", {revision: settings.revision, changes, apply: apply ? basis(apply) : null})).json();
+  },
+  async sessionSettings(active: Active, revision: number, overrides: Overrides, adoptStandard: boolean): Promise<Active> {
+    return (await request("/api/settings/session", {...basis(active), revision, overrides, adoptStandard})).json();
+  },
+  async storage(signal?: AbortSignal): Promise<StorageInfo> {
+    return (await request("/api/storage", undefined, signal)).json();
+  },
+  async storageDelete(id: string, action: "session" | "backup"): Promise<StorageInfo> {
+    return (await request("/api/storage/delete", {id, action, confirm: id})).json();
+  },
+  async storedBackup(id: string) {
+    const response = await request("/api/storage/backup?" + new URLSearchParams({id}));
+    const encoded = response.headers.get("Content-Disposition")?.split("filename*=UTF-8''")[1];
+    await saveDownload(response, encoded ? decodeURIComponent(encoded) : "original-backup.vcf");
+  },
   async open(session: string): Promise<Active> { return (await request("/api/session/open", {session})).json(); },
   async close(session: string) { await request("/api/session/close", {session}); },
   async contacts(query: Record<string, string>, signal: AbortSignal): Promise<List> {

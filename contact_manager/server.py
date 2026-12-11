@@ -264,7 +264,9 @@ class LocalHandler(BaseHTTPRequestHandler):
         if len(args) != len(queries):
             raise WorkspaceError("The contact query contains a repeated parameter.")
         if url.path == "/api/storage/backup":
-            archived, payload = workspace.vault.original(args.get("id"))
+            if set(args) != {"id"}:
+                raise WorkspaceError("Choose the exact original backup to download.")
+            archived, payload = workspace.vault.original(args["id"])
             self._reply(200, "application/octet-stream", payload, **{
                 "Content-Disposition": "attachment; filename*=UTF-8''" + quote(archived.backup_name, safe=""),
             })

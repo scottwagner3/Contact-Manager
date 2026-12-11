@@ -1,5 +1,5 @@
 import {useEffect, useState} from "react";
-import {api, errorMessage, type Active, type Duplicate, type DuplicatePage, type HistoryDetail,
+import {api, errorMessage, formatDate, type Active, type Display, type Duplicate, type DuplicatePage, type HistoryDetail,
   type HistoryPage, type List, type MergePreview, type PropertyPreview} from "./api";
 
 export function Pager({page, total, size, update, busy}: {
@@ -151,10 +151,12 @@ function PairEditor({pair, active, hasDrafts, saved, refresh, cancel}: {
 }
 
 const kinds: Record<string, string> = {manual: "Manual edit", review: "Review decision", merge: "Merge",
-  spreadsheet: "Spreadsheet import", undo: "Undo", restore_contact: "Contact restore", restore_session: "Session restore"};
+  spreadsheet: "Spreadsheet import", settings: "Cleanup settings", undo: "Undo",
+  restore_contact: "Contact restore", restore_session: "Session restore"};
 
-export function History({active, contact, busy, undo, restore}: {
+export function History({active, contact, busy, undo, restore, dateFormat}: {
   active: Active; contact: string; busy: boolean; undo: () => void; restore: () => void;
+  dateFormat: Display["dateFormat"];
 }) {
   const [results, setResults] = useState<HistoryPage | null>(null);
   const [kind, setKind] = useState("");
@@ -208,7 +210,7 @@ export function History({active, contact, busy, undo, restore}: {
     {results && <p className="status-line" role="status">{results.total} changesets</p>}
     <ul className="sessions">{results?.events.map(event => <li key={event.id}>
       <div><strong>{kinds[event.kind] ?? event.kind} #{event.id}</strong>
-        <p>{new Date(event.timestamp).toLocaleString()} · {event.contactCount} contacts · {event.decisionCount} decisions
+        <p>{formatDate(event.timestamp, dateFormat, true)} · {event.contactCount} contacts · {event.decisionCount} decisions
           {event.undone ? " · Undone" : ""}</p></div>
       <button className="secondary" onClick={() => {setSelected(event.id); setDetailPage(1);}}>View changeset {event.id}</button>
     </li>)}</ul>
