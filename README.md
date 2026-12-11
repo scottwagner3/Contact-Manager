@@ -51,19 +51,21 @@ Duplicate review uses original, verified records. Pair reports have an `other_co
 
 Use `--recovery` with a saved code when the operating system credential is unavailable or the vault has moved. On Windows and macOS, `python -m contact_manager --vault PATH recover-key` verifies the existing catalog before replacing the OS credential. If the catalog is damaged, `list-backups` lists the separate original IDs and `backup` recovers each verified original with the saved code. Copy the complete encrypted vault while the CLI is idle to protect against disk loss. Recovery requires the saved code or the corresponding OS credential.
 
-## Run the foundation
+## Run the graphical workspace
 
-Use Python 3.12 and Node.js 24. From the repository root:
+Use Python 3.12 and Node.js 24. Build the frontend, then start the loopback server with an existing vault. Use the CLI vault setup instructions above if you need to create one.
 
 ```sh
-cd frontend
-npm ci --ignore-scripts
-npm run build
-cd ..
-python -m contact_manager.server
+npm --prefix frontend ci --ignore-scripts
+npm --prefix frontend run build
+python -m contact_manager.server --vault PATH
 ```
 
-Open the address printed by the server in a browser on the same machine. Use the numeric loopback address exactly as printed. The page displays “Local server connected” when the browser successfully calls the authenticated status API. Use `--port 0` to pick a free port or pass a specific port with `--port`.
+On Windows and macOS the server uses the registered OS credential by default. Use `--recovery` to unlock with a saved recovery code. Linux prompts in the private terminal. Open the private launch URL printed by the server in a browser on the same machine. It contains a per-launch access credential, so keep the link private. Use `--port 0` for a free port. Restart the server to rotate the credential.
+
+Use **New import** to choose a source, intended destination, workflow and vCard file. The dashboard opens after verified backup and inspection. A quarantined import offers the exact original download and read-only access to records that could be inspected. Select **Close session** before opening another saved import. The original backup download is plaintext VCF, so choose a private destination.
+
+The contact list searches supported fields and lets you change sorting, filters and column visibility. Select a contact to edit available structured fields. **Stage changes** validates the draft without saving it. Drafts live in the current browser tab and are discarded if it closes or reloads. Original metadata shows protected values, labels, parameters and groups. Some legacy encodings and complex field types are protected from staging. The original backup retains all input properties.
 
 ## Run the tests
 
@@ -78,6 +80,13 @@ python -m unittest discover -s tests -v
 ```
 
 GitHub Actions runs the build and suite on Linux, Windows and macOS Intel, with package advisory checks on Linux. The SQLCipher negative tests can print expected authentication errors when deliberately opening a file with the wrong key.
+
+With Playwright and Chromium available in the development environment, run the synthetic browser interaction test from the repository root after building the frontend. Set `CONTACT_MANAGER_PYTHON` and `CONTACT_MANAGER_BROWSER` only if you need to select different installed executables.
+
+```sh
+node --test tools/workspace_browser.mjs
+```
+
 
 ## Initial release scope
 [INITIAL_RELEASE_SCOPE.md](INITIAL_RELEASE_SCOPE.md) records the approved 21 deferrals and one included feature. It overrides conflicting baseline requirements for the first release; the full 309 requirements remain as the long-term baseline.

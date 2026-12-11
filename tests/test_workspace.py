@@ -1,0 +1,167 @@
+import json
+import tempfile
+import threading
+import unittest
+from contextlib import closing
+from http.client import HTTPConnection
+from pathlib import Path
+from urllib.parse import quote, urlencode
+
+from contact_manager.server import FRONTEND, LocalServer
+from contact_manager.storage import Vault
+from contact_manager.vcf import MAX_FILE_BYTES
+
+from test_name_rules import vcard
+
+
+class WorkspaceHTTPTests(unittest.TestCase):
+    def setUp(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.vault = Vault.initialize(directory / "vault", confirm_key=lambda _: None)
+        self.server = self.enterContext(LocalServer(0, FRONTEND, self.vault))
+        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": .02})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.shutdown)
+        self.auth = {"X-Contact-Session": self.server.session}
+        self.mutation = {**self.auth, "Origin": self.server.origin, "Sec-Fetch-Site": "same-origin",
+                         "X-Contact-CSRF": self.server.csrf}
+        self.synthetic = (
+            vcard("North;Avery;;;", "Avery North", "item1.TEL;TYPE=WORK:+1 306 555 0123",
+                  "item1.X-ABLABEL:Dispatch", "TEL;TYPE=HOME:+1 306 555 0151",
+                  "EMAIL:avery@example.invalid", "EMAIL:extra@example.invalid",
+                  "ADR:;Unit 3;12 Example Way;Regina;SK;S4P 1A1;CA", "NOTE:Synthetic lookup keyword",
+                  "X-SYNTHETIC:Keep extended data", "UID:synthetic-uid")
+            + vcard(None, "Cedar Sample Ltd.", "KIND:org", "ORG:Cedar Sample Ltd.;Logistics", version="4.0")
+        )
+
+    def request(self, method, path, headers=None, body=None):
+        with closing(HTTPConnection(*self.server.server_address, timeout=7)) as client:
+            client.request(method, path, body=body, headers=headers or {})
+            response = client.getresponse()
+            return response.status, response.headers, response.read()
+
+    def get(self, path, **params):
+        if params:
+            path += "?" + urlencode(params)
+        status, _, data = self.request("GET", path, self.auth)
+        return status, json.loads(data)
+
+    def post(self, path, payload):
+        status, _, data = self.request("POST", path, {**self.mutation, "Content-Type": "application/json"},
+                                       json.dumps(payload).encode())
+        return status, json.loads(data) if data.startswith(b"{") else data
+
+    def upload(self, data=None, **changes):
+        meta = {"filename": "synthetic.vcf", "name": "Synthetic contacts", "source": "icloud",
+                "destination": "generic", "intent": "cleanup", **changes}
+        headers = {**self.mutation, "Content-Type": "application/octet-stream",
+                   "X-Contact-Import": quote(json.dumps(meta), safe="")}
+        status, _, body = self.request("POST", "/api/import", headers, self.synthetic if data is None else data)
+        return status, json.loads(body)
+
+    def test_mutations_require_independent_csrf_authentication_and_origin(self):
+        path = "/api/session/close"
+        for overrides in (
+            {"X-Contact-Session": "wrong"}, {"X-Contact-CSRF": self.server.session}, {"X-Contact-CSRF": "wrong"},
+            {"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"},
+            {"Origin": "http://example.invalid"}, {"Origin": "null"}, {"Host": "example.invalid"},
+        ):
+            with self.subTest(overrides=overrides):
+                self.assertEqual(self.request("POST", path, {**self.mutation, **overrides})[0], 403)
+        for header in ("Origin", "X-Contact-CSRF", "X-Contact-Session"):
+            self.assertEqual(self.request("POST", path, {key: value for key, value in self.mutation.items()
+                                                         if key != header})[0], 403)
+        self.assertEqual(self.request("GET", "/api/workspace")[0], 403)
+        self.assertEqual(self.vault.sessions(), ())
+        self.assertEqual(self.vault.backup_ids(), ())
+
+    def test_upload_rejects_invalid_framing_filename_and_oversize_without_writing(self):
+        self.assertEqual(self.upload(filename="../not-allowed.vcf")[0], 409)
+        self.assertEqual(self.upload(filename="synthetic.csv")[0], 409)
+        self.assertEqual(self.upload(intent="lookup")[0], 409)
+        meta = {"filename": "synthetic.vcf", "name": "Synthetic", "source": "generic",
+                "destination": "generic", "intent": "cleanup"}
+        headers = {**self.mutation, "Content-Type": "application/octet-stream",
+                   "X-Contact-Import": quote(json.dumps(meta), safe="")}
+        status, _, _ = self.request("POST", "/api/import", {**headers, "Content-Length": str(MAX_FILE_BYTES + 1)})
+        self.assertEqual(status, 413)
+        self.assertEqual(self.request("POST", "/api/import", {**headers, "Transfer-Encoding": "chunked"})[0], 400)
+        self.assertEqual(self.vault.backup_ids(), ())
+
+    def test_verified_import_reopen_search_sort_filter_and_exact_download(self):
+        status, result = self.upload()
+        self.assertEqual(status, 201)
+        session = result["id"]
+        self.assertEqual(result["contacts"], 2)
+        self.assertEqual(result["setup"]["source"], "icloud")
+        self.assertEqual(self.upload()[0], 409)
+        self.assertEqual(self.get("/api/workspace")[1]["sessions"][0]["setup"]["destination"], "generic")
+        for query in ("avery", "keyword", "EXAMPLE WAY", "avery@example.invalid", "+1 306", "Logistics"):
+            with self.subTest(query=query):
+                self.assertEqual(self.get("/api/contacts", session=session, search=query)[1]["total"], 1)
+        listing = self.get("/api/contacts", session=session, direction="desc")[1]["contacts"]
+        self.assertEqual([row["kind"] for row in listing], ["business", "person"])
+        self.assertEqual(self.get("/api/contacts", session=session, filter="missing-phone")[1]["total"], 1)
+        contact = listing[1]["id"]
+        details = self.get("/api/contact", session=session, id=contact)[1]
+        self.assertTrue(details["basis"])
+        labels = [field["label"] for field in details["fields"] if field["name"] == "TEL"]
+        self.assertEqual(labels, ["WORK, Dispatch", "HOME"])
+        protected = next(field for field in details["fields"] if field["name"] == "X-SYNTHETIC")
+        self.assertFalse(protected["editable"])
+        self.assertEqual(protected["original"], "Keep extended data")
+        status, headers, original = self.request("GET", f"/api/session/backup?session={session}", self.auth)
+        self.assertEqual(status, 200)
+        self.assertIn("attachment", headers["Content-Disposition"])
+        self.assertEqual(original, self.synthetic)
+        self.assertEqual(self.post("/api/session/close", {"session": session})[0], 200)
+        self.assertEqual(self.get("/api/contacts", session=session)[0], 409)
+        self.assertEqual(self.post("/api/session/open", {"session": session})[1]["name"], "Synthetic contacts")
+
+    def test_drafts_do_not_change_encrypted_catalog_backup_or_export(self):
+        _, active = self.upload()
+        session = active["id"]
+        contact = self.get("/api/contacts", session=session)[1]["contacts"][0]["id"]
+        details = self.get("/api/contact", session=session, id=contact)[1]
+        files = (self.vault.catalog, self.vault._archive_path(session))
+        before = tuple(path.read_bytes() for path in files)
+        payload = {"session": session, "contact": contact, "basis": details["basis"], "edits": [
+            {"name": "EMAIL", "index": None, "parts": ["invalid address"], "label": "Project"},
+            {"name": "ADR", "index": None, "parts": ["", "Unit 8", "19 Sample St", "Regina", "SK", "S4P 1A1", "CA"],
+             "label": None},
+        ]}
+        status, response = self.post("/api/contact/validate", payload)
+        self.assertEqual(status, 200)
+        self.assertEqual(response["state"], "staged")
+        self.assertIn("R038", [warning["rule"] for warning in response["warnings"]])
+        self.assertEqual(self.post("/api/contact/validate", {**payload, "basis": "stale"})[0], 409)
+        uid = next(field for field in details["fields"] if field["name"] == "UID")
+        bad_edit = {"index": uid["index"], "name": "UID", "parts": ["replacement"], "label": None}
+        self.assertEqual(self.post("/api/contact/validate", {**payload, "edits": [bad_edit]})[0], 422)
+        linked = next(field for field in details["fields"] if field["group"] and field["name"] == "TEL")
+        removal = {"index": linked["index"], "name": "TEL", "parts": None, "label": None}
+        self.assertEqual(self.post("/api/contact/validate", {**payload, "edits": [removal]})[0], 422)
+        self.assertEqual(self.get("/api/contact", session=session, id=contact)[1], details)
+        self.assertEqual(tuple(path.read_bytes() for path in files), before)
+        self.assertEqual(self.vault.export(session, selected=None, acknowledge_warnings=True).payload, self.synthetic)
+
+    def test_quarantined_original_remains_downloadable_but_drafts_are_blocked(self):
+        data = self.synthetic + b"BEGIN:VCARD\r\nVERSION:3.0\r\n"
+        status, active = self.upload(data)
+        self.assertEqual(status, 201)
+        self.assertTrue(any(issue["blocking"] for issue in active["issues"]))
+        session = active["id"]
+        contact = self.get("/api/contacts", session=session)[1]["contacts"][0]["id"]
+        status, _ = self.post("/api/contact/validate", {"session": session, "contact": contact,
+                                                       "basis": active["basis"], "edits": []})
+        self.assertEqual(status, 409)
+        self.assertEqual(self.request("GET", f"/api/session/backup?session={session}", self.auth)[2], data)
+
+    def test_migration_only_skips_optional_draft_analysis(self):
+        _, active = self.upload(intent="migration")
+        session = active["id"]
+        contact = self.get("/api/contacts", session=session)[1]["contacts"][0]["id"]
+        payload = {"session": session, "contact": contact, "basis": active["basis"],
+                   "edits": [{"index": None, "name": "EMAIL", "parts": ["review later"], "label": None}]}
+        self.assertEqual(self.post("/api/contact/validate", payload), (200, {"state": "staged", "warnings": []}))

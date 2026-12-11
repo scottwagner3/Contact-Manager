@@ -1,44 +1,55 @@
-"""Serve the built frontend and a read-only API on the IPv4 loopback."""
+"""Serve Contact Manager and its authenticated workspace on the IPv4 loopback."""
 
 import argparse
 import json
+import re
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from secrets import compare_digest
+from threading import Lock
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
+
+from . import keys, vcf
+from .storage import ImportSetup, StorageError, Vault
+from .workspace import Workspace, WorkspaceError
 
 LOOPBACK = "127.0.0.1"
 FRONTEND = Path(__file__).resolve().parents[1] / "frontend"
-SESSION_MARKER = b"__CONTACT_MANAGER_SESSION__"
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; "
     "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
+MAX_JSON_BYTES = 1024 * 1024
 
 
 class LocalServer(ThreadingHTTPServer):
-    def __init__(self, port: int, frontend: Path) -> None:
+    def __init__(self, port: int, frontend: Path, vault: Vault | None = None) -> None:
         self.session = secrets.token_hex(32)
-        index = (frontend / "index.html").read_bytes()
-        if index.count(SESSION_MARKER) != 1:
-            raise ValueError("The frontend must have one session bootstrap marker.")
+        self.csrf = secrets.token_hex(32)
+        self.workspace = Workspace(vault) if vault else None
+        self.workspace_lock = Lock()
         self.assets = {
-            "/": ("text/html; charset=utf-8", index.replace(SESSION_MARKER, self.session.encode())),
-            "/assets/main.js": (
-                "text/javascript; charset=utf-8", (frontend / "dist/main.js").read_bytes()
-            ),
-            "/assets/main.css": (
-                "text/css; charset=utf-8", (frontend / "dist/main.css").read_bytes()
-            ),
+            "/": ("text/html; charset=utf-8", (frontend / "index.html").read_bytes()),
+            "/assets/main.js": ("text/javascript; charset=utf-8", (frontend / "dist/main.js").read_bytes()),
+            "/assets/main.css": ("text/css; charset=utf-8", (frontend / "dist/main.css").read_bytes()),
         }
         super().__init__((LOOPBACK, port), LocalHandler)
         self.host = f"{LOOPBACK}:{self.server_port}"
         self.origin = f"http://{self.host}"
 
+    @property
+    def launch_url(self) -> str:
+        return f"{self.origin}/#access={self.session}"
+
     def get_request(self):
         connection, address = super().get_request()
         connection.settimeout(5)
         return connection, address
+
+    def handle_error(self, request, client_address):
+        # Unexpected HTTP failures must never log request data or headers.
+        return
 
 
 class LocalHandler(BaseHTTPRequestHandler):
@@ -47,10 +58,9 @@ class LocalHandler(BaseHTTPRequestHandler):
     sys_version = ""
 
     def log_message(self, format: str, *args: object) -> None:
-        # Avoid recording request paths or headers in local diagnostics.
         return
 
-    def _reply(self, status: int, content_type: str, body: bytes) -> None:
+    def _reply(self, status: int, content_type: str, body: bytes, **headers: str) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -59,56 +69,187 @@ class LocalHandler(BaseHTTPRequestHandler):
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for key, value in headers.items():
+            self.send_header(key, value)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def _json(self, result, status=200):
+        self._reply(status, "application/json", json.dumps(result).encode("utf-8"))
+
     def send_error(self, code: int, message=None, explain=None) -> None:
         self._reply(code, "text/plain; charset=utf-8", (self.responses[code][0] + "\n").encode())
 
-    def do_GET(self) -> None:
-        if self.headers.get_all("Host") != [self.server.host]:
-            self.send_error(403)
-            return
+    def _trusted(self, *, mutation: bool) -> bool:
         origin = self.headers.get_all("Origin")
-        fetch_site = self.headers.get_all("Sec-Fetch-Site")
-        if (origin is not None and origin != [self.server.origin]) or fetch_site not in (
-            None, ["none"], ["same-origin"]
+        site = self.headers.get_all("Sec-Fetch-Site")
+        if self.headers.get_all("Host") != [self.server.host]:
+            return False
+        if mutation:
+            return origin == [self.server.origin] and site in (None, ["same-origin"])
+        return origin in (None, [self.server.origin]) and site in (None, ["none"], ["same-origin"])
+
+    def _token(self, header: str, expected: str) -> bool:
+        values = self.headers.get_all(header, [])
+        return len(values) == 1 and compare_digest(values[0].encode("latin-1"), expected.encode("ascii"))
+
+    def do_GET(self) -> None:
+        if not self._trusted(mutation=False):
+            self.send_error(403)
+        elif self.path in self.server.assets:
+            self._reply(200, *self.server.assets[self.path])
+        elif self.path.startswith("/api/"):
+            self._api()
+        else:
+            self.send_error(404)
+
+    def do_POST(self) -> None:
+        if not self._trusted(mutation=True) or not self.path.startswith("/api/"):
+            self.send_error(403)
+        else:
+            self._api()
+
+    def _api(self):
+        if not self._token("X-Contact-Session", self.server.session) or (
+            self.command == "POST" and not self._token("X-Contact-CSRF", self.server.csrf)
         ):
             self.send_error(403)
             return
-
-        if self.path == "/api/status":
-            session = self.headers.get_all("X-Contact-Session", [])
-            if len(session) != 1 or not compare_digest(
-                session[0].encode("latin-1"), self.server.session.encode()
-            ):
-                self.send_error(403)
-                return
-            self._reply(200, "application/json", json.dumps({"status": "ready"}).encode())
+        if self.path == "/api/status" and self.command == "GET":
+            self._json({"status": "ready", "vault": self.server.workspace is not None, "csrf": self.server.csrf})
             return
+        workspace = self.server.workspace
+        if workspace is None:
+            self._json({"error": "Start Contact Manager with an unlocked vault to work with contacts."}, 503)
+            return
+        lock = self.server.workspace_lock
+        if not lock.acquire(blocking=False):
+            self._json({"error": "The workspace is busy. Wait for the current operation to finish and try again."}, 409)
+            return
+        try:
+            self._dispatch(workspace)
+        except WorkspaceError as error:
+            self._json({"error": str(error)}, error.status)
+        except StorageError as error:
+            self._json({"error": str(error)}, 409)
+        except (OSError, vcf.VcfError):
+            self._json({"error": "The local operation failed. Check disk space, permissions and the verified backup."}, 409)
+        finally:
+            lock.release()
 
-        asset = self.server.assets.get(self.path)
-        if asset is None:
+    def _body(self, media_type: str, limit: int) -> bytes:
+        if self.headers.get_all("Content-Type") != [media_type]:
+            raise WorkspaceError("The request uses an unsupported data format.", 415)
+        length = self.headers.get_all("Content-Length", [])
+        if self.headers.get_all("Transfer-Encoding") or len(length) != 1 or not re.fullmatch(r"[0-9]{1,10}", length[0]):
+            raise WorkspaceError("The request has an invalid upload length.")
+        size = int(length[0])
+        if size > limit:
+            raise WorkspaceError("The file or draft exceeds the upload limit.", 413)
+        if not size:
+            raise WorkspaceError("Choose a nonempty file or send a valid draft.")
+        result = self.rfile.read(size)
+        if len(result) != size:
+            raise WorkspaceError("The upload was interrupted. Choose the file again.")
+        return result
+
+    @staticmethod
+    def _object(value: str | bytes) -> dict:
+        try:
+            result = json.loads(value)
+        except (ValueError, RecursionError):
+            raise WorkspaceError("The request data is malformed.") from None
+        if not isinstance(result, dict):
+            raise WorkspaceError("The request data must be an object.")
+        return result
+
+    def _import(self, workspace: Workspace):
+        if workspace.active is not None:
+            raise WorkspaceError("Close the active session before importing another.", 409)
+        header = self.headers.get_all("X-Contact-Import", [])
+        if len(header) != 1 or len(header[0]) > 4096 or not header[0].isascii():
+            raise WorkspaceError("Choose a file and complete the import setup.")
+        try:
+            setup = self._object(unquote(header[0], errors="strict"))
+        except UnicodeDecodeError:
+            raise WorkspaceError("The import setup contains an invalid filename or name.") from None
+        if set(setup) != {"filename", "name", "source", "destination", "intent"}:
+            raise WorkspaceError("Complete all import setup fields.")
+        filename = setup.pop("filename")
+        config = ImportSetup(**setup)
+        data = self._body("application/octet-stream", vcf.MAX_FILE_BYTES)
+        self._json(workspace.import_bytes(filename, data, config), 201)
+
+    def _dispatch(self, workspace: Workspace):
+        if self.command == "POST":
+            if self.path == "/api/import":
+                self._import(workspace)
+                return
+            if self.path in {"/api/session/open", "/api/session/close", "/api/contact/validate"}:
+                data = self._object(self._body("application/json", MAX_JSON_BYTES))
+                if self.path == "/api/session/open":
+                    result = workspace.open(data.get("session"))
+                elif self.path == "/api/session/close":
+                    result = workspace.close(data.get("session"))
+                else:
+                    result = workspace.validate_draft(data)
+                self._json(result)
+                return
             self.send_error(404)
             return
-        self._reply(200, *asset)
+
+        url = urlsplit(self.path)
+        if url.path == "/api/workspace" and not url.query:
+            self._json(workspace.home())
+            return
+        if url.path not in {"/api/contacts", "/api/contact", "/api/session/backup"}:
+            self.send_error(404)
+            return
+        try:
+            queries = parse_qsl(url.query, keep_blank_values=True, max_num_fields=6, errors="strict")
+        except ValueError:
+            raise WorkspaceError("The contact query is invalid.") from None
+        args = dict(queries)
+        if len(args) != len(queries):
+            raise WorkspaceError("The contact query contains a repeated parameter.")
+        active = workspace.require_active(args.pop("session", None))
+        if url.path == "/api/contacts":
+            self._json(active.browse(args))
+        elif url.path == "/api/contact":
+            self._json(active.detail(args.get("id", "")))
+        else:
+            archived, payload = workspace.vault.original(active.snapshot.id)
+            if archived.sha256 != active.snapshot.sha256:
+                raise WorkspaceError("The backup checksum changed. Reopen the session.", 409)
+            self._reply(200, "application/octet-stream", payload, **{
+                "Content-Disposition": "attachment; filename*=UTF-8''" + quote(archived.backup_name, safe=""),
+            })
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=3000)
+    parser.add_argument("--vault", type=Path, help="Existing encrypted vault")
+    parser.add_argument("--recovery", action="store_true", help="Prompt for the saved recovery code")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("port must be between 0 and 65535")
     try:
-        server = LocalServer(args.port, FRONTEND)
+        vault = None
+        if args.vault:
+            key = keys.prompt_code() if args.recovery or not keys.native_available() else keys.load(args.vault)
+            vault = Vault(args.vault, key)
+            vault.verify_key()
+        server = LocalServer(args.port, FRONTEND, vault)
     except FileNotFoundError:
-        parser.exit(1, "Frontend files are missing. Run npm ci and npm run build in frontend.\n")
-    except (OSError, ValueError) as error:
-        parser.exit(1, f"Unable to start Contact Manager: {error}\n")
+        parser.exit(1, "Vault or frontend files are missing. Check the vault and build the frontend.\n")
+    except (keys.KeyError, StorageError) as error:
+        parser.exit(1, f"{error}\n")
+    except OSError:
+        parser.exit(1, "Unable to start Contact Manager. Check the local port and permissions.\n")
     with server:
-        print(f"Contact Manager is listening at {server.origin}", flush=True)
+        print(f"Open Contact Manager privately at {server.launch_url}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
