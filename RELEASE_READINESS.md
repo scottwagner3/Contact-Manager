@@ -1,6 +1,6 @@
 # Milestone 8A release-readiness audit
 
-This audit covers the Milestone 7 merge `91f8755` and the small hardening changes in the 8A branch. Development and CI results use synthetic data. Installation, interoperability, and release approval are separate gates. [Requirement-by-requirement register](REQUIREMENTS_COVERAGE.md)
+The original audit covers the Milestone 7 merge `91f8755` and Milestone 8A hardening. This checklist also tracks the targeted workflow changes in 8A.2. Development and CI results use synthetic data. Installation, interoperability, and release approval are separate gates. [Requirement-by-requirement register](REQUIREMENTS_COVERAGE.md)
 
 ## Security and integrity findings
 
@@ -16,7 +16,7 @@ This audit covers the Milestone 7 merge `91f8755` and the small hardening change
 | Deletion and residual data | Confirmed working-session deletion verifies and retains the original. A separate operation deletes detached archives after a dependency check. The app cannot guarantee erasure from filesystem snapshots, SSD recovery, journals, OS backups or user exports. |
 | Accessibility and usability | Chromium checks the keyboard skip link, labelled controls, appearance persistence, and a 390 CSS px contact layout. High-contrast and larger text preferences are available. Full keyboard operation at high zoom, screen-reader announcement order and contrast measurements across themes remain unverified. Clipboard, save prompts and key-store errors also vary by installed platform. |
 
-The largest remaining architecture risk is synchronous import analysis and verification under the workspace lock. Other vault requests can receive a busy response during these operations. Current upload progress does not expose backend scan progress or allow cancellation. The performance results below establish an observed development baseline, not a supported production limit. [Dependency and licensing evidence](DEPENDENCY_AUDIT.md)
+The largest remaining architecture risk is synchronous analysis and verification under the workspace lock. Other vault requests can receive a busy response. In 8A.2 the workspace reports operation phases through a separate, authenticated loopback route. Analysis checks for cancellation before publishing its results or committing automatic corrections. An original already verified and saved remains available. Exports check cancellation between phases and before serving a file. A parser, workbook writer or verifier already inside a long library call has to return before cancellation can take effect. Active writes and response delivery run to completion. The performance results below predate automatic corrections and establish a development baseline. [Dependency and licensing evidence](DEPENDENCY_AUDIT.md)
 
 ## Synthetic performance and memory
 
@@ -65,7 +65,8 @@ python -m tools.benchmark_release 50000
 
 - [ ] Exercise all workflows using keyboard only and 200% browser zoom, including focus recovery after alerts, forms and destructive confirmations. Check tab order and accessible names, screen-reader announcements with NVDA or Narrator and VoiceOver, and contrast in light, dark and high-contrast modes. Test browser save prompts and a narrow viewport on supported browsers.
 - [ ] Measure packaged applications on the intended lowest supported hardware, including large photos, high-degree duplicate distributions, approved bulk spreadsheet edits, destination verification and recovery under memory or disk pressure. Establish support limits and usable progress/cancellation expectations for long scans and exports.
-- [ ] Review retained gaps before setting the initial release scope. Important gaps include automatic safe correction, next-unresolved navigation, persistent pair declines, standalone contact actions and user-facing cancellation. The ID-level audit separates these gaps from approved deferrals.
+- [ ] Review the remaining retained gaps, including routine confirmation preferences, the optional introduction, whole-queue approval workflows and installed-platform checks. The ID-level audit separates these gaps from approved deferrals.
+- [ ] Verify real-device responsiveness during large automatic-correction batches and repeated export cancellation. Confirm that the cancellation and protected-action messages are announced by platform screen readers. Include linked provider identifiers, records using legacy encodings and synthetic merge dependencies in manual add/copy/delete checks.
 - [ ] Check the exact package pins, build/runtime toolchain, native crypto advisories, complete attribution and per-platform SBOM. Retain a signed checksum and release manifest. Verify authentication, permissions and recoverability against the actual build handed to testers.
 - [ ] Review the temporarily public repository and build outputs for secrets or real contacts. Return to the intended distribution and repository visibility policy only with owner authorization.
 

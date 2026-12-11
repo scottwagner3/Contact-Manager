@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from "react";
-import {api, errorMessage, type Active, type Contact, type Detail, type Draft, type Edit, type Field} from "./api";
+import {api, errorMessage, type Active, type Contact, type Detail, type Draft, type Edit, type Field, type ReviewCursor} from "./api";
 
 const fieldNames: Record<string, string> = {
   FN: "Display name", N: "Structured name", NICKNAME: "Nickname", ORG: "Organization", TITLE: "Job title",
@@ -29,10 +29,11 @@ export {emptyDraft};
 
 function title(name: string) { return fieldNames[name] ?? name; }
 
-export function Editor({session, contact, draft, update, close, onSaved, onMembership, highlighted}: {
+export function Editor({session, contact, draft, update, close, onSaved, onMembership, highlighted, returnToReview}: {
   session: Active; contact: Contact; draft: Draft; update: (draft: Draft) => void; close: () => void;
   onSaved: (active: Active) => void; highlighted: number[];
   onMembership: (active: Active, contact: Contact | null, message: string) => void;
+  returnToReview: ReviewCursor | null;
 }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState("");
@@ -87,7 +88,7 @@ export function Editor({session, contact, draft, update, close, onSaved, onMembe
     setBusy(true);
     setError("");
     try {
-      const active = await api.save(session.id, detail, draft);
+      const active = await api.save(session.id, detail, draft, returnToReview);
       update(emptyDraft);
       onSaved(active);
     } catch (failure) { setError(errorMessage(failure)); }

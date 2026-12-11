@@ -369,13 +369,8 @@ class Workspace:
 
     def decide(self, payload):
         active = self.require_active(payload.get("session"))
-        previous = self._rows
         filters = payload.get("next")
-        if filters is not None:
-            if not isinstance(filters, dict) or filters.keys() - {"category", "rule", "contact"}:
-                raise WorkspaceError("Choose valid review navigation filters.")
-            review._filtered((), filters)
-            previous = review._filtered(previous, {**filters, "status": "all"})
+        previous = self._review_cursor(filters)
         state = working.transact(self.vault, active.snapshot.id, payload.get("basis"), self._epoch(payload),
                                  "review", lambda state: review.update(
                                      state, payload.get("ids"), payload.get("status"), payload.get("choice"),
@@ -384,6 +379,13 @@ class Workspace:
         if filters is not None:
             result["nextFinding"] = review.next_pending(previous, self._rows, set(payload["ids"]), filters)
         return result
+
+    def _review_cursor(self, filters):
+        if filters is None:
+            return ()
+        if not isinstance(filters, dict) or filters.keys() - {"category", "rule", "contact"}:
+            raise WorkspaceError("Choose valid review navigation filters.")
+        return review._filtered(self._rows, {**filters, "status": "all"})
 
     def undo(self, payload):
         active = self.require_active(payload.get("session"))
@@ -614,6 +616,10 @@ class Workspace:
         if (type(revision) is not int or not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token)
                 or not hmac.compare_digest(token, self._stage_token(payload))):
             raise WorkspaceError("Stage the current draft before saving it.", 409)
+        filters, finding = payload.get("next"), payload.get("finding")
+        previous = self._review_cursor(filters)
+        if filters is not None and (not isinstance(finding, str) or not re.fullmatch(r"[0-9a-f]{64}", finding)):
+            raise WorkspaceError("Choose a valid finding to resume review.")
 
         def prepare(state):
             card = next((record.card for record in state.snapshot.records if record.id == contact), None)
@@ -623,7 +629,10 @@ class Workspace:
             return working.Update({contact: edited}, {}, {contact: revision})
 
         state = working.transact(self.vault, active.snapshot.id, payload.get("basis"), None, "manual", prepare)
-        return self._activate(state, active.setup)
+        result = self._activate(state, active.setup)
+        if filters is not None:
+            result["nextFinding"] = review.next_pending(previous, self._rows, {finding}, filters)
+        return result
 
     def contact_membership(self, payload):
         active = self.require_active(payload.get("session"))

@@ -204,8 +204,8 @@ def commit(state: working.State, payload: dict) -> working.Update:
     if payload.get("confirmed") is not True:
         raise StorageError("Explicitly confirm the two-contact merge.")
     plan = find(analyze(state), payload.get("fingerprint"))
-    if decision_status(state, plan) == "rejected":
-        raise StorageError("Return the rejected pair to pending before approving a merge.")
+    if decision_status(state, plan) != "pending":
+        raise StorageError("Return this pair to pending before approving a merge.")
     survivor = payload.get("survivor")
     revisions = payload.get("revisions")
     _check_revisions(state, plan, revisions)

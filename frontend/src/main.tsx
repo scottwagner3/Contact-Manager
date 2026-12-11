@@ -1,7 +1,8 @@
 import {useEffect, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
 import {api, errorMessage, formatDate, readPref, type Active, type Contact, type Display, type Draft,
-  type Home, type List, type Overrides, type ProviderCatalog, type ReviewRow, type SettingsChange, type Setup} from "./api";
+  type Home, type List, type Overrides, type ProviderCatalog, type ReviewCursor, type ReviewFilters,
+  type ReviewRow, type SettingsChange, type Setup} from "./api";
 import {Editor, emptyDraft} from "./editor";
 import {Review, ReviewStats} from "./review";
 import {OperationFeedback, useOperation} from "./operation";
@@ -54,7 +55,8 @@ function App() {
   const [selected, setSelected] = useState<Contact | null>(null);
   const [reviewContact, setReviewContact] = useState("");
   const [reviewCategory, setReviewCategory] = useState("");
-  const [returnToReview, setReturnToReview] = useState(false);
+  const [returnToReview, setReturnToReview] = useState<ReviewCursor | null>(null);
+  const [reviewResume, setReviewResume] = useState<{filters: ReviewFilters; next: Active["nextFinding"]} | null>(null);
   const [historyContact, setHistoryContact] = useState("");
   const [highlighted, setHighlighted] = useState<number[]>([]);
   const [notice, setNotice] = useState("");
@@ -106,7 +108,7 @@ function App() {
     if (page === "settings" && next !== page && settingsDirty && !window.confirm("Leave settings and discard unsaved profile changes?")) return;
     setNotice("");
     setError("");
-    if (next !== "contacts") setReturnToReview(false);
+    if (next !== "contacts") setReturnToReview(null);
     setPage(next);
   }
 
@@ -142,14 +144,15 @@ function App() {
   function openReview(category = "", contact = "") {
     setReviewCategory(category);
     setReviewContact(contact);
+    setReviewResume(null);
     navigate("review");
   }
 
-  function editFinding(row: ReviewRow) {
+  function editFinding(row: ReviewRow, filters: ReviewFilters) {
     setSelected({id: row.contact, name: row.contactName, organization: "", email: "", phone: "", kind: ""});
     setHighlighted([...row.fields.map(field => field.index),
       ...row.changes.flatMap(change => change.field.index === null ? [] : [change.field.index])]);
-    setReturnToReview(true);
+    setReturnToReview({finding: row.id.split(":")[0], filters});
     navigate("contacts");
   }
 
@@ -295,8 +298,9 @@ function App() {
             } finally {opening.finish(); setOpeningSession(false); setImporting(false);}
           })} />}
         {page === "review" && active && !active.migrationOnly && <Review key={active.id} active={active}
-          initialCategory={reviewCategory} initialContact={reviewContact} saved={saved} edit={editFinding}
-          refresh={refresh} undo={undo} hasDrafts={!!draftCount} setWorking={setImporting} focusFirst={returnToReview}/>}
+          filters={reviewResume?.filters ?? {category: reviewCategory, contact: reviewContact, rule: ""}}
+          initialNext={reviewResume?.next} saved={saved} edit={editFinding}
+          refresh={refresh} undo={undo} hasDrafts={!!draftCount} setWorking={setImporting}/>}
         {page === "duplicates" && active && !active.migrationOnly && <Duplicates key={active.id} active={active}
           hasDrafts={ids => ids.some(id => !!drafts[id]?.edits.length)} refresh={refresh}
           saved={(updated, ids) => {
@@ -317,16 +321,20 @@ function App() {
           retention={days => persistSettings({retentionDays: days})}/>}
         {page === "contacts" && active && <Contacts key={active.id} active={active} selected={selected}
           display={home.settings.display} saveDisplay={display => run(() => persistSettings({display}))} settingsBusy={busy}
-          select={contact => {setSelected(contact); setHighlighted([]); setReturnToReview(false);}}
+          select={contact => {setSelected(contact); setHighlighted([]); setReturnToReview(null);}} returnToReview={returnToReview}
           highlighted={highlighted} reviewContact={id => openReview("", id)} historyContact={openHistory} restoreContact={restore}
           onSaved={updated => {
             saved(updated, "Contact saved and findings rechecked.");
-            if (returnToReview) setPage("review");
+            if (returnToReview) {
+              setReviewResume({filters: returnToReview.filters, next: updated.nextFinding});
+              setReturnToReview(null);
+              setPage("review");
+            }
           }}
           onMembership={(updated, result, message) => {
             setSelected(result);
             setHighlighted([]);
-            setReturnToReview(false);
+            setReturnToReview(null);
             saved(updated, message);
           }}
           draft={selected ? drafts[selected.id] ?? emptyDraft : emptyDraft}
@@ -488,11 +496,12 @@ function Importer({catalog, onImported, setImporting, refresh}: {
 }
 
 function Contacts({active, selected, select, draft, flags, update, onSaved, onMembership, highlighted, reviewContact, historyContact, restoreContact,
-  display, saveDisplay, settingsBusy}: {
+  display, saveDisplay, settingsBusy, returnToReview}: {
   active: Active; selected: Contact | null; select: (value: Contact | null) => void;
   draft: Draft; flags: Record<string, Draft>; update: (draft: Draft) => void;
   onSaved: (session: Active) => void; highlighted: number[]; reviewContact: (id: string) => void;
   onMembership: (session: Active, result: Contact | null, message: string) => void;
+  returnToReview: ReviewCursor | null;
   historyContact: (id: string) => void; restoreContact: (id: string) => void;
   display: Display; saveDisplay: (changes: Partial<Display>) => Promise<void>; settingsBusy: boolean;
 }) {
@@ -629,6 +638,7 @@ function Contacts({active, selected, select, draft, flags, update, onSaved, onMe
       </div>
       <Editor key={selected.id} session={active} contact={list?.contacts.find(row => row.id === selected.id) ?? selected}
         draft={draft} update={update} close={() => select(null)} onSaved={onSaved} highlighted={highlighted}
+        returnToReview={returnToReview}
         onMembership={(updated, result, message) => {setPage(1); onMembership(updated, result, message);}}/>
     </div>}
   </div>;

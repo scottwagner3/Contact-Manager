@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from "react";
-import {api, errorMessage, type Active, type Decision, type ReviewPage, type ReviewRow} from "./api";
+import {api, errorMessage, type Active, type Decision, type ReviewFilters, type ReviewPage, type ReviewRow} from "./api";
 import {OperationFeedback, useOperation} from "./operation";
 
 export function ReviewStats({active, open}: {active: Active; open: (category?: string) => void}) {
@@ -23,25 +23,25 @@ export function ReviewStats({active, open}: {active: Active; open: (category?: s
 const modeLabels = {"A": "Automatic candidate", "P": "Approval required", "M": "Manual review"};
 const actionLabels: Record<Decision, string> = {accepted: "Approve", rejected: "Reject", skipped: "Skip"};
 
-export function Review({active, initialCategory, initialContact, saved, edit, refresh, undo, hasDrafts, setWorking, focusFirst}: {
-  active: Active; initialCategory: string; initialContact: string;
-  saved: (active: Active, message: string) => void; edit: (item: ReviewRow) => void;
+export function Review({active, filters, initialNext, saved, edit, refresh, undo, hasDrafts, setWorking}: {
+  active: Active; filters: ReviewFilters; initialNext: Active["nextFinding"];
+  saved: (active: Active, message: string) => void; edit: (item: ReviewRow, filters: ReviewFilters) => void;
   refresh: () => Promise<void>; undo: () => void;
-  hasDrafts: boolean; setWorking: (value: boolean) => void; focusFirst: boolean;
+  hasDrafts: boolean; setWorking: (value: boolean) => void;
 }) {
   const [data, setData] = useState<ReviewPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [category, setCategory] = useState(initialCategory);
-  const [rule, setRule] = useState("");
-  const [contact, setContact] = useState(initialContact);
+  const [category, setCategory] = useState(filters.category);
+  const [rule, setRule] = useState(filters.rule);
+  const [contact, setContact] = useState(filters.contact);
   const [status, setStatus] = useState("pending");
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(initialNext?.page ?? 1);
   const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [retain, setRetain] = useState<Set<string>>(new Set());
-  const [next, setNext] = useState<string | null>(focusFirst ? "first" : null);
+  const [next, setNext] = useState(initialNext?.id ?? null);
   const nextElement = useRef<HTMLElement>(null);
   const [runningAutomatic, setRunningAutomatic] = useState(false);
   const operation = useOperation();
@@ -148,8 +148,8 @@ export function Review({active, initialCategory, initialContact, saved, edit, re
       <button className="secondary" disabled={busy || loading} onClick={() => apply(chosen, "skipped")}>Skip selected</button>
       {!canApprove && <p className="muted small">Bulk approval requires one eligible finding per contact without a separate choice.</p>}
     </div>}
-    {data?.rows.map((row, i) => <article className="review-item" key={row.id} tabIndex={-1}
-      aria-label={`${row.contactName}, ${row.rule}`} ref={next === row.id || next === "first" && i === 0 ? nextElement : null}>
+    {data?.rows.map(row => <article className="review-item" key={row.id} tabIndex={-1}
+      aria-label={`${row.contactName}, ${row.rule}`} ref={next === row.id ? nextElement : null}>
       <div className="review-item-head">
         <div><h2>{row.contactName}</h2><p className="muted small">{row.rule} · {row.category}</p></div>
         <span className="badge">{row.automatic ? "Applied automatically" : row.status === "pending" ? modeLabels[row.mode] : row.status}</span>
@@ -181,7 +181,7 @@ export function Review({active, initialCategory, initialContact, saved, edit, re
           <button key={decision} className={decision === "accepted" ? "primary" : "secondary"}
             disabled={busy || loading || (decision === "accepted" && (!row.eligible || !!row.choices.length && !retain.has(row.id)))}
             onClick={() => apply([row], decision, retain.has(row.id) ? "keep-note" : undefined)}>{actionLabels[decision]}</button>)}
-        <button className="plain" onClick={() => edit(row)}>Open contact editor</button>
+        <button className="plain" onClick={() => edit(row, {category, rule, contact})}>Open contact editor</button>
         {!contact && <button className="plain" onClick={() => {setContact(row.contact); setPage(1);}}>Only this contact</button>}
       </div>
     </article>)}

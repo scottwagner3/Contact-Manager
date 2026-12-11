@@ -32,6 +32,8 @@ export type SettingsInfo = {settings: Settings; rules: RuleSpec[]; regions: stri
 export type StorageInfo = {sessions: Saved[]; retentionDays: number;
   backups: {id: string; filename: string | null; imported_at: string | null; due: boolean; available: boolean}[]};
 export type Decision = "accepted" | "rejected" | "skipped";
+export type ReviewFilters = {category: string; rule: string; contact: string};
+export type ReviewCursor = {finding: string; filters: ReviewFilters};
 export type ReviewRow = {id: string; contact: string; contactName: string; revision: number; rule: string;
   category: string; reason: string; confidence: string; mode: "A" | "P" | "M"; blockedBy: string[];
   choices: string[]; eligible: boolean; status: "pending" | Decision; automatic?: boolean;
@@ -203,8 +205,9 @@ export const api = {
   async stage(session: string, contact: Detail, edits: Edit[]): Promise<{state: "staged"; token?: string; warnings: Draft["warnings"]}> {
     return (await request("/api/contact/validate", draftPayload(session, contact, edits))).json();
   },
-  async save(session: string, contact: Detail, draft: Draft): Promise<Active> {
-    return (await request("/api/contact/save", {...draftPayload(session, contact, draft.edits), token: draft.token})).json();
+  async save(session: string, contact: Detail, draft: Draft, resume?: ReviewCursor | null): Promise<Active> {
+    return (await request("/api/contact/save", {...draftPayload(session, contact, draft.edits), token: draft.token,
+      next: resume?.filters, finding: resume?.finding})).json();
   },
   async membership(active: Active, action: "create" | "delete" | "duplicate", name?: string, detail?: Detail):
     Promise<{active: Active; contact: Contact | null}> {
@@ -214,7 +217,7 @@ export const api = {
   async review(query: Record<string, string>, signal: AbortSignal): Promise<ReviewPage> {
     return (await request("/api/review?" + new URLSearchParams(query), undefined, signal)).json();
   },
-  async decide(active: Active, rows: ReviewRow[], status: Decision, choice?: string, next?: Record<string, string>): Promise<Active> {
+  async decide(active: Active, rows: ReviewRow[], status: Decision, choice?: string, next?: ReviewFilters): Promise<Active> {
     return (await request("/api/review/decide", {
       session: active.id, basis: active.basis, epoch: active.epoch, choice, status, next,
       ids: rows.map(row => row.id), revisions: Object.fromEntries(rows.map(row => [row.contact, row.revision])),

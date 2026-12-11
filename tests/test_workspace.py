@@ -416,6 +416,10 @@ class WorkspaceHTTPTests(unittest.TestCase):
         code, merged = self.post("/api/merge/apply", payload)
         self.assertEqual(code, 200, merged)
         self.assertEqual(merged["contacts"], 1)
+        for action in ("delete", "duplicate"):
+            membership = {**base(merged), "action": action, "contact": a, "confirm": a,
+                          "revision": preview["revisions"][a] + 1}
+            self.assertEqual(self.post("/api/contact/membership", membership)[0], 409)
         self.assertEqual(self.post("/api/merge/apply", payload)[0], 409)
         self.assertEqual(self.get("/api/duplicates", session=session)[1]["total"], 0)
         self.assertEqual(self.get("/api/workspace")[1]["sessions"][0]["contacts"], 1)
@@ -557,6 +561,9 @@ class WorkspaceHTTPTests(unittest.TestCase):
         self.assertEqual(code, 200, updated)
         self.assertEqual(updated["nextFinding"], {"page": 1, "id": next_row["id"]})
         self.assertEqual(self.get("/api/review", **filters, status="skipped")[1]["rows"][0]["id"], row["id"])
+        contacts = self.get("/api/contacts", session=active["id"], issueCategory="Email", issueStatus="skipped")[1]
+        self.assertEqual([contact["id"] for contact in contacts["contacts"]], [row["contact"]])
+        self.assertEqual(self.get("/api/contacts", session=active["id"], issueStatus="invalid")[0], 400)
 
     def test_duplicate_decisions_survive_reopen_and_invalidate_changed_evidence(self):
         first = vcard("North;Avery;;;", "Avery North", "EMAIL:shared@example.invalid", "NOTE:Synthetic first")
@@ -638,6 +645,47 @@ class WorkspaceHTTPTests(unittest.TestCase):
         saved, = self.vault.sessions()
         self.assertEqual(self.vault.original(saved.id)[1], self.synthetic)
         self.assertEqual(self.post("/api/session/open", {"session": saved.id})[0], 200)
+
+    def test_cancel_export_after_verification_does_not_publish_file(self):
+        from contact_manager import workspace
+
+        _, active = self.upload()
+        started, release = threading.Event(), threading.Event()
+        verify = workspace.verified_working_vcf
+
+        def pause(*args, **kwargs):
+            verified = verify(*args, **kwargs)
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("Synthetic export was not resumed")
+            return verified
+
+        path = "/api/session/export"
+        payload = {**binding(active), "scope": "all", "selected": None,
+                   "options": {"destination": "generic", "format": "vcf-original", "exclude": False}}
+        code, preview = self.post(path + "/preview", payload)
+        self.assertEqual(code, 200, preview)
+        payload.update(filename="cancel-synthetic.vcf", token=preview["token"], acknowledgeWarnings=True)
+        operation = {"X-Contact-Operation": "c" * 32}
+        headers = {**self.mutation, **operation, "Content-Type": "application/json"}
+        with patch.object(workspace, "verified_working_vcf", side_effect=pause), ThreadPoolExecutor() as executor:
+            request = executor.submit(self.request, "POST", path, headers, json.dumps(payload).encode())
+            try:
+                self.assertTrue(started.wait(5))
+                status, _, data = self.request("GET", "/api/operation", {**self.auth, **operation})
+                self.assertEqual(status, 200)
+                self.assertIn("independently validating", json.loads(data)["stage"])
+                status, _, data = self.request("POST", "/api/operation/cancel", {**self.mutation, **operation})
+                self.assertEqual(status, 200)
+                self.assertTrue(json.loads(data)["cancelling"])
+            finally:
+                release.set()
+            status, headers, data = request.result(5)
+        self.assertEqual(status, 409)
+        self.assertNotIn("Content-Disposition", headers)
+        self.assertNotIn(b"BEGIN:VCARD", data)
+        self.assertEqual(self.get("/api/workspace")[1]["active"]["epoch"], active["epoch"])
+        self.assertEqual(self.vault.original(active["id"])[1], self.synthetic)
 
     def test_restore_original_contact_is_reversible_after_explicit_confirmation(self):
         session, _ = self._review_fixture()
