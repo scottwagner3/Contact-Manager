@@ -1,7 +1,8 @@
 """Deterministic, read-only cleanup planning shared by rule batches."""
 
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from .vcf import Card
@@ -52,6 +53,7 @@ class Finding:
     rule_id: str
     mode: Mode
     evidence: Evidence
+    blocked_by: tuple[str, ...] = ()
 
 
 def _original(card: Card) -> Card:
@@ -78,6 +80,12 @@ class CleanupError(ValueError):
     """A value-free error in cleanup configuration or preconditions."""
 
 
+def _targets(evidence: Evidence) -> tuple[Field, ...]:
+    if evidence.changes:
+        return tuple(change.field for change in evidence.changes)
+    return evidence.fields if evidence.choices else ()
+
+
 class Engine:
     def __init__(self, rules: Iterable[Rule | SharedRule], overrides: Mapping[str, Mode] | None = None) -> None:
         rules = tuple(rules)
@@ -93,7 +101,36 @@ class Engine:
             raise CleanupError("A cleanup override names an unavailable rule.")
 
     def scan(self, card: Card) -> Iterable[Finding]:
-        """Evaluate rules against the original, without composing or applying edits."""
+        """Report independent findings and hold overlapping changes for review."""
+        findings = tuple(self._evaluate(card))
+        reads = defaultdict(set)
+        writes = defaultdict(set)
+        for result in findings:
+            for field in result.evidence.fields:
+                reads[field].add(result.rule_id)
+            for field in _targets(result.evidence):
+                writes[field].add(result.rule_id)
+        for result in findings:
+            targets = _targets(result.evidence)
+            conflicts = set()
+            for field in targets:
+                conflicts.update(reads[field] | writes[field])
+            if targets:
+                for field in result.evidence.fields:
+                    conflicts.update(writes[field])
+            conflicts.discard(result.rule_id)
+            if conflicts:
+                mode = Mode.APPROVAL if result.mode == Mode.AUTOMATIC else result.mode
+                result = replace(result, mode=mode, blocked_by=tuple(sorted(conflicts)))
+            yield result
+
+    def revalidate(self, previous: Finding, original: Card, current: Card) -> Finding | None:
+        """Require a fresh scan when a prior finding's original input changes."""
+        if (original.version, original.properties) != (current.version, current.properties):
+            return None
+        return next((result for result in self.scan(current) if result == previous), None)
+
+    def _evaluate(self, card: Card) -> Iterable[Finding]:
         contexts = {}
         modes = tuple(Mode)
         for rule, mode in self._entries:

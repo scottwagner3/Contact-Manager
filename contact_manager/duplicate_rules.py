@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from itertools import combinations
 
-from . import email_rules, name_rules, organization_rules, phone_rules
+from . import email_rules, name_rules, organization_rules, phone_rules, remaining_rules
 from .cleanup import Mode
 from .contact_fields import entries, split_value, unescape
 from .vcf import Card
@@ -46,6 +46,7 @@ class Profile:
     nicknames: frozenset[str]
     organization: tuple[str, ...]
     locations: frozenset[tuple[str, ...]]
+    complete_location: bool
     phones: dict[str, frozenset[str]]
     emails: frozenset[str]
     uids: frozenset[str]
@@ -63,7 +64,7 @@ class Profile:
             if self.display:
                 yield "display", self.display
         yield from (("phone", value) for value in self.phones)
-        yield from (("email", value) for value in self.emails)
+        yield from (("email", value) for value in sorted(self.emails))
 
 
 def signature(card: Card) -> bytes:
@@ -117,23 +118,33 @@ def _kind(card, row, name, display):
     return "person", ()
 
 
-def _phone_types(entry):
-    # Legacy bare labels and linked/custom labels do not prove a mobile type.
-    if not entry.plain:
-        return frozenset({"unknown"})
+def _phone_types(entry, linked):
     values = (value.decode("latin-1").strip('"') if key == "TYPE" else key
-              for key, value in entry.prop.parameters)
-    return frozenset(subtype.casefold() for value in values for subtype in value.split(","))
+              for key, value in entry.prop.parameters if key == "TYPE" or not value)
+    labels = {subtype.casefold() for value in values for subtype in value.split(",")}
+    if entry.prop.group:
+        labels.update(linked.get(entry.prop.group, ()))
+    # Uncertain metadata may identify a shared number. Retain explicit HOME
+    # evidence even on grouped properties, but do not rely on their mobile type.
+    if not entry.plain:
+        return (labels & {"home", "residential"}) | {"unknown"}
+    return labels
 
 
 def _profile(card):
     row, name, display = _names(card)
     kind, org = _kind(card, row, name, display)
+    linked = defaultdict(set)
+    for entry in entries(card, "X-ABLABEL"):
+        if entry.prop.group:
+            label = normalized(entry.text)
+            linked[entry.prop.group].add(label.removeprefix("_$!<").removesuffix(">!$_"))
     phones = defaultdict(set)
     for item in phone_rules._context(card, None):
         if item.identity:
-            phones[item.identity].update(_phone_types(item.entry))
+            phones[item.identity].update(_phone_types(item.entry, linked))
     locations = []
+    address_count = sum(prop.name == "ADR" for prop in card.properties)
     for item in entries(card, "ADR"):
         parts = tuple(map(normalized, split_value(item.text, ";")))
         if len(parts) == 7 and all(parts[2:]) and not any("," in part for part in parts):
@@ -142,10 +153,15 @@ def _profile(card):
         card, signature(card), kind, name, display,
         frozenset(normalized(value) for item in entries(card, "NICKNAME", limit=512)
                   for value in split_value(item.text, ",") if value.strip()),
-        org, frozenset(locations), {key: frozenset(types) for key, types in phones.items()},
+        org, frozenset(locations), address_count == len(locations) == 1,
+        {key: frozenset(types) for key, types in phones.items()},
         frozenset(item.address.key for item in email_rules.context(card).rows if item.address),
         frozenset(item.text for item in entries(card, "UID") if item.text),
-        frozenset(item.text for item in entries(card, "BDAY") if item.text),
+        frozenset(item.text.replace("-", "") for item in entries(card, "BDAY")
+                  if remaining_rules._COMPLETE.fullmatch(item.text)
+                  and remaining_rules._date_status(item.text) == "valid"
+                  and not any(key == "VALUE" and val.strip(b'"').lower() == b"text"
+                              for key, val in item.prop.parameters)),
     )
 
 
@@ -189,7 +205,7 @@ def _business_match(a, b, phones):
     # direct phone are both necessary before presenting a business merge.
     if a.locations and b.locations and a.locations != b.locations:
         return None
-    if phones and a.locations == b.locations and len(a.locations) == 1:
+    if phones and a.complete_location and b.complete_location and a.locations == b.locations:
         if a.organization[1:] == b.organization[1:]:
             return ("R100",), Mode.APPROVAL, "Business identity, complete location and phone coincide."
     return ("R100",), Mode.MANUAL, "Business names match. Review location, organization units or phone before considering a merge."
@@ -207,7 +223,7 @@ def _classify(a, b, shared_phones, shared_emails):
     same_name = a.name == b.name if a.name and b.name else bool(a.display and a.display == b.display)
     home = any({"home", "residential"} & (a.phones[key] | b.phones[key]) for key in shared_phones)
     mobile = any(all({"cell", "mobile", "cellular"} & p.phones[key] for p in (a, b)) for key in shared_phones)
-    direct_phone = bool(shared_phones and not home)
+    direct_phone = not home and any("unknown" not in (a.phones[key] | b.phones[key]) for key in shared_phones)
     direct_email = any(key.split("@")[0].split("+")[0].casefold() not in _ROLE_ACCOUNTS for key in shared_emails)
     if same_name:
         rules = tuple(rule for rule, match in (("R085", direct_phone), ("R086", direct_email)) if match)
@@ -241,14 +257,24 @@ def detect(cards: Mapping[str, Card]) -> Detection:
         for uid in profile.uids:
             uids[uid].append(identifier)
     crowded = set()
-    pairs = set()
+    overloaded = set()
+    neighbors = defaultdict(set)
     for members in buckets.values():
         if len(members) > MAX_BUCKET:
             crowded.update(members)
-        else:
-            pairs.update(combinations(members, 2))
+            continue
+        for left, right in combinations(members, 2):
+            if left in overloaded or right in overloaded:
+                continue
+            for a, b in ((left, right), (right, left)):
+                neighbors[a].add(b)
+                if len(neighbors[a]) >= MAX_BUCKET:
+                    overloaded.add(a)
+    crowded.update(overloaded)
+    pairs = sorted((left, right) for left, adjacent in neighbors.items() if left not in overloaded
+                   for right in adjacent if left < right and right not in overloaded)
     matches = []
-    for left, right in sorted(pairs):
+    for left, right in pairs:
         a, b = profiles[left], profiles[right]
         phones = {key for key in a.phones.keys() & b.phones.keys() if len(buckets["phone", key]) <= MAX_BUCKET}
         emails = {key for key in a.emails & b.emails if len(buckets["email", key]) <= MAX_BUCKET}

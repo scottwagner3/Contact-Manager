@@ -140,8 +140,21 @@ def _name_match(data: Organization):
 
 def _name_rule(data: Organization, rule_id: str):
     match = _name_match(data)
-    if match and match[0] == rule_id and _value(match[1]):
+    if match and match[0] == rule_id and _value(match[1]) and not _redundant_name(data):
         yield _move(data, *match[1:])
+
+
+def _redundant_name(data: Organization) -> bool:
+    return (data.kinds == {"org"} and _simple(data.organization) and bool(data.parts)
+            and bool(data.display) and data.display in data.parts[:2]
+            and sum(bool(part) for part in data.parts) == 1
+            and data.display == split_value(data.organization.text, ";")[0])
+
+
+def _redundancy(data):
+    if _redundant_name(data):
+        yield finding("The explicitly identified organization repeats the exact display and organization in its only structured name component.",
+                      data.name.edit(";;;;"), fields=(data.name.field, data.organization.field, data.full_name.field))
 
 
 def _title(data):
@@ -348,6 +361,7 @@ def build_rules() -> tuple[Rule, ...]:
     return (
         *(Rule(rule_id, Mode.APPROVAL, lambda data, rule_id=rule_id: _name_rule(data, rule_id), _context)
           for rule_id in ("R042", "R043", "R044", "R045", "R046")),
+        Rule("R047", Mode.APPROVAL, _redundancy, _context),
         Rule("R048", Mode.APPROVAL, _title, _context),
         Rule("R049", Mode.APPROVAL, _department, _context),
         Rule("R050", Mode.AUTOMATIC, _capitalization, _context),

@@ -122,3 +122,11 @@ Linux x86-64 ran 98 tests. 97 passed and the native credential-store test was sk
 Implemented offline, indexed comparison for R084–R093 and R100–R102. Exact identity compares every ordered original property, group, parameter and logical value, including UID, revision, unknown fields and photos. Probable pairs require independent contact evidence. Shared household or business numbers and incomplete evidence produce manual findings. Distinct business locations remain separate. Common keys have a bounded comparison bucket and produce review notices for R103. Duplicate provider UIDs are indexed for R143 without changing internal IDs.
 
 The first six isolated synthetic tests passed. Merge previews, session decline fingerprints, rule interaction planning, remaining field rules, CLI integration, the full rule inventory and scale validation remain for the next checkpoints.
+
+### Checkpoint 2: preservation previews and rule interactions
+
+Pair previews account for every original property by contact ID and position. Exact ungrouped occurrences and identical linked groups can share a retained item with both sources. Conflicting values, groups and labels remain available as alternatives. Multiple viable partners are independent pair decisions and require reanalysis. Declines use caller-held fingerprints of the pair, its source properties and competing partners. No decisions are written to the vault.
+
+Added R047 for redundant business-only names, R109 and R122 for exact repeats with matching metadata, and R154 for repeated known singleton properties. R052 supplies a review choice only for corroborated business spelling variants. R143 exposes collisions and blocks unsafe UID decisions; rewriting provider UIDs requires reference resolution. The scan reports overlapping writes or source dependencies and escalates automatic candidates that need review. Indexes bound both overused keys and contacts that accumulate many possible partners.
+
+The full Linux suite ran 118 tests. 117 passed and the platform-native credential-store test was skipped. Integration exercises existing rules, conflicting birthday and UID evidence, report privacy, and unchanged catalog, encrypted backup and independently verified export. The full rule inventory, scale benchmark and cross-platform CI remain at this checkpoint.
