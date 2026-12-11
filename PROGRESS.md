@@ -313,3 +313,9 @@ The workspace offers **Duplicates**, **Change history** and **Export vCard**. Li
 Linux ran 146 Python tests with 145 passes and the expected OS credential-store skip. The frontend build and Chromium workflow passed. Browser coverage includes conflict selection, changeset search and detail, full and selected modified downloads, full-session restore, and byte-exact original download. API tests verify stale requests and protected routes. A synthetic independent reimport failure returns an error without a downloadable payload. Mandatory cross-platform CI is tracked in the review PR.
 
 The independent parser can reject otherwise inspectable legacy layouts, such as unindented vCard 2.1 base64 continuations. Edited export fails closed for those layouts. Provider-specific migration acceptance, signed installers, Apple Silicon and extended performance validation are outstanding. Multi-contact group merging, arbitrary historical undo and spreadsheet work remain outside this batch.
+
+### Checkpoint 4 · cross-platform CI blocker
+
+PR #9 targets `main` at `fcac646`. All three mandatory GitHub Actions jobs stopped before checkout or tests. Their check annotations report failed recent payments or a spending limit that prevents jobs from starting. There is no platform regression result for this revision. The PR remains in draft until the account can start the existing workflow. The already tested commit is unchanged on GitHub to avoid another blocked run. [Blocked CI run](https://github.com/scottwagner3/Contact-Manager/actions/runs/48786600229)
+
+The local npm audit and hash-pinned Python audit reported no known vulnerabilities. Linux regression, frontend build and Chromium results remain verified as described above. Once the repository owner restores GitHub Actions billing or the spending limit, rerun the existing matrix and reconcile the PR status before review.
