@@ -15,7 +15,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from openpyxl import load_workbook
 
-from contact_manager import history, merge_actions, review, spreadsheet, spreadsheet_io, storage, working
+from contact_manager import contact_links, history, merge_actions, review, spreadsheet, spreadsheet_io, storage, working
 from contact_manager.server import FRONTEND, LocalServer
 from contact_manager.workspace import Workspace, WorkspaceError
 from test_name_rules import vcard
@@ -61,7 +61,9 @@ class SpreadsheetTransactions(unittest.TestCase):
         self.workspace = Workspace(self.vault)
 
     def open(self, source=FIRST + SECOND, intent="cleanup"):
-        active = self.workspace.import_bytes("synthetic.vcf", source, storage.ImportSetup("Synthetic", "generic", "generic", intent))
+        snapshot = self.vault.import_bytes("synthetic.vcf", source,
+                                           setup=storage.ImportSetup("Synthetic", "generic", "generic", intent))
+        active = self.workspace.open(snapshot.id)
         self.session = active["id"]
         self.data = source
         self.original = self.state().original
@@ -285,6 +287,40 @@ class SpreadsheetTransactions(unittest.TestCase):
         with self.assertRaisesRegex(storage.StorageError, "surviving merge"):
             self.preview(save(workbook))
         self.assertEqual(self.vault.export(self.session, selected=None).contact_ids, (first,))
+
+    def test_workbook_deletion_checks_apple_membership_outside_selected_scope_and_on_apply(self):
+        member = vcard("North;Avery;;;", "Avery North", "UID:synthetic-member")
+        group = vcard("Group;Synthetic;;;", "Synthetic group", "X-ADDRESSBOOKSERVER-KIND:group",
+                      "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:synthetic-member")
+        self.open(member + group + SECOND)
+        member_id, _, independent_id = (record.id for record in self.original.records)
+        saved = self.state()
+        workbook = book(self.download(selected=[member_id]))
+        workbook["Contacts"].delete_rows(2)
+        selected = save(workbook)
+        with self.assertRaisesRegex(storage.StorageError, "references a contact"):
+            self.preview(selected)
+        # A previously approved preview cannot bypass validation in the write transaction.
+        with patch.object(contact_links, "check_deletions"):
+            prior = self.preview(selected)
+        with self.assertRaisesRegex(storage.StorageError, "references a contact"):
+            self.apply(selected, prior)
+        self.assertEqual(self.state(), saved)
+
+        workbook, sheet = self.edit_book()
+        for row in range(sheet.max_row, 1, -1):
+            if cell(sheet, "Contact ID", row).value != independent_id:
+                sheet.delete_rows(row)
+        jointly_removed = save(workbook)
+        preview = self.preview(jointly_removed)
+        self.assertEqual(preview["deleted"], 2)
+        self.apply(jointly_removed, preview)
+        self.assertEqual(self.vault.export(self.session, selected=None).contact_ids, (independent_id,))
+        changed = self.state()
+        restored = working.undo(self.vault, self.session, self.original.sha256, changed.epoch)
+        self.assertEqual(restored.snapshot, saved.snapshot)
+        self.assertEqual(self.vault.export(self.session, selected=None).payload, member + group + SECOND)
+        self.assertEqual(self.archive.read_bytes(), self.encrypted_original)
 
     def test_csv_uses_original_values_and_migration_only_rejects_reconciliation(self):
         active = self.open(intent="migration")

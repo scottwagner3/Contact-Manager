@@ -2,10 +2,12 @@ import json
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.client import HTTPConnection
 from pathlib import Path
 from urllib.parse import quote, urlencode
+from unittest.mock import patch
 
 from contact_manager import storage
 from contact_manager.server import FRONTEND, LocalServer
@@ -13,6 +15,10 @@ from contact_manager.storage import Vault
 from contact_manager.vcf import MAX_FILE_BYTES
 
 from test_name_rules import vcard
+
+
+def binding(active):
+    return {"session": active["id"], "basis": active["basis"], "epoch": active["epoch"]}
 
 
 class WorkspaceHTTPTests(unittest.TestCase):
@@ -169,6 +175,11 @@ class WorkspaceHTTPTests(unittest.TestCase):
         self.assertEqual(self.post("/api/contact/validate", payload), (200, {"state": "staged", "warnings": []}))
 
     def _review_fixture(self, *, intent="combined", duplicate=False):
+        settings = self.get("/api/settings")[1]["settings"]
+        code, result = self.post("/api/settings", {"revision": settings["revision"], "changes": {
+            "standard": {"modes": {"R027": "P", "R123": "P"}},
+        }})
+        self.assertEqual(code, 200, result)
         first = ["EMAIL:avery@EXAMPLE.INVALID", "NOTE:Synthetic note   ", "UID:synthetic-a"]
         if duplicate:
             first.append("EMAIL:avery@example.invalid")
@@ -405,6 +416,10 @@ class WorkspaceHTTPTests(unittest.TestCase):
         code, merged = self.post("/api/merge/apply", payload)
         self.assertEqual(code, 200, merged)
         self.assertEqual(merged["contacts"], 1)
+        for action in ("delete", "duplicate"):
+            membership = {**base(merged), "action": action, "contact": a, "confirm": a,
+                          "revision": preview["revisions"][a] + 1}
+            self.assertEqual(self.post("/api/contact/membership", membership)[0], 409)
         self.assertEqual(self.post("/api/merge/apply", payload)[0], 409)
         self.assertEqual(self.get("/api/duplicates", session=session)[1]["total"], 0)
         self.assertEqual(self.get("/api/workspace")[1]["sessions"][0]["contacts"], 1)
@@ -437,6 +452,306 @@ class WorkspaceHTTPTests(unittest.TestCase):
         self.assertFalse(restored["modified"])
         self.assertEqual(self.vault.export(session, selected=None).payload, data)
         self.assertEqual(self.request("GET", f"/api/session/backup?session={session}", self.auth)[2], data)
+
+    def test_automatic_cleanup_only_saves_safe_nonconflicting_changes(self):
+        data = vcard("North;Avery;;;", "Avery North", "EMAIL:avery@EXAMPLE.INVALID",
+                     "NOTE:Synthetic note   ", "X-SYNTHETIC:Private test field") + vcard(
+            "South;Taylor;;;", "Taylor South", "EMAIL:taylor@EXAMPLE.INVALID", "EMAIL:taylor@example.invalid",
+            "EMAIL;TYPE=HOME:UPPER@custom.invalid")
+        code, active = self.upload(data, intent="combined")
+        self.assertEqual(code, 201, active)
+        self.assertGreaterEqual(active["review"]["automatic"], 2)
+        archive = self.vault._archive_path(active["id"]).read_bytes()
+        output = self.vault.export(active["id"], selected=None).payload
+        for raw in (b"EMAIL:avery@example.invalid", b"NOTE:Synthetic note\r\n",
+                    b"EMAIL:taylor@EXAMPLE.INVALID", b"EMAIL:taylor@example.invalid",
+                    b"EMAIL;TYPE=HOME:UPPER@custom.invalid", b"X-SYNTHETIC:Private test field"):
+            self.assertIn(raw, output)
+        result = self.get("/api/history/event", session=active["id"], id=active["epoch"])[1]
+        self.assertEqual(result["kind"], "automatic")
+        self.assertIn("R027", result["detail"]["rules"])
+        self.assertTrue(result["contacts"][0]["before"])
+        self.assertNotIn(b"Private test field", self.vault.catalog.read_bytes())
+
+        undone = self.post("/api/session/undo", binding(active))[1]
+        self.assertEqual(undone["review"]["automatic"], 0)
+        self.assertEqual(self.vault.export(active["id"], selected=None).payload, data)
+        self.post("/api/session/close", {"session": active["id"]})
+        restored = self.post("/api/session/open", {"session": active["id"]})[1]
+        self.assertEqual(restored["epoch"], undone["epoch"])
+        rows = self.get("/api/review", session=active["id"], rule="R027")[1]["rows"]
+        target = next(row for row in rows if row["contactName"] == "Avery North")
+        _, skipped = self._action(restored, [target], "skipped")
+
+        with storage._database(self.vault.catalog, self.vault.key, "rw") as conn, conn:
+            conn.execute("""CREATE TRIGGER fail_automatic BEFORE INSERT ON change_history
+                WHEN NEW.kind = 'automatic' BEGIN SELECT RAISE(ABORT, 'synthetic'); END""")
+        self.assertEqual(self.post("/api/review/automatic", binding(skipped))[0], 409)
+        self.assertEqual(self.get("/api/workspace")[1]["active"]["epoch"], skipped["epoch"])
+        self.assertEqual(self.vault.export(active["id"], selected=None).payload, data)
+        with storage._database(self.vault.catalog, self.vault.key, "rw") as conn, conn:
+            conn.execute("DROP TRIGGER fail_automatic")
+        code, rerun = self.post("/api/review/automatic", binding(skipped))
+        self.assertEqual(code, 200, rerun)
+        self.assertIn(b"EMAIL:avery@EXAMPLE.INVALID", self.vault.export(active["id"], selected=None).payload)
+        self.assertEqual(rerun["review"]["skipped"], 1)
+        self.assertEqual(self.post("/api/review/automatic", binding(skipped))[0], 409)
+        self.assertEqual(self.vault.original(active["id"])[1], data)
+        self.assertEqual(self.vault._archive_path(active["id"]).read_bytes(), archive)
+        self.post("/api/session/close", {"session": active["id"]})
+        _, migration = self.upload(data, intent="migration")
+        self.assertEqual(migration["review"]["automatic"], 0)
+        self.assertEqual(self.post("/api/review/automatic", binding(migration))[0], 409)
+
+    def test_standalone_contact_membership_preserves_originals_and_undo(self):
+        data = vcard("North;Avery;;;", "Avery North", "UID:synthetic-provider", "X-ABUID:synthetic-alias",
+                     "PHOTO;ENCODING=b;TYPE=JPEG:/9j/2Q==", "item1.EMAIL;TYPE=WORK:team@example.invalid",
+                     "item1.X-ABLABEL:Dispatch", "X-SYNTHETIC:A\\,B")
+        _, active = self.upload(data)
+        path = "/api/contact/membership"
+        before = self.vault._archive_path(active["id"]).read_bytes()
+        original, = self.vault.inspect(active["id"]).records
+        copy = {"action": "duplicate", "contact": original.id, "revision": 0}
+        self.assertEqual(self.request("POST", path, {**self.mutation, "X-Contact-CSRF": "wrong"})[0], 403)
+        self.assertEqual(self.post(path, {**binding(active), "action": "create", "name": "  "})[0], 422)
+        code, result = self.post(path, {**binding(active), "action": "create", "name": "Synthetic New"})
+        self.assertEqual(code, 200, result)
+        created = result["contact"]["id"]
+        code, result = self.post(path, {**binding(result["active"]), **copy})
+        self.assertEqual(code, 200, result)
+        duplicated = result["contact"]["id"]
+        self.assertEqual(len({original.id, created, duplicated}), 3)
+        payload = self.vault.export(active["id"], selected=(duplicated,)).payload
+        for expected in (b"PHOTO;ENCODING=b;TYPE=JPEG:/9j/2Q==", b"X-SYNTHETIC:A\\,B", b"X-ABLABEL:Dispatch"):
+            self.assertIn(expected, payload)
+        self.assertNotIn(b"UID:", payload)
+        delete = {**binding(result["active"]), "action": "delete", "contact": original.id}
+        self.assertEqual(self.post(path, {**delete, "revision": 0})[0], 400)
+        self.assertEqual(self.post(path, {**delete, "revision": 1, "confirm": original.id})[0], 409)
+        with storage._database(self.vault.catalog, self.vault.key, "rw") as conn, conn:
+            conn.execute("""CREATE TRIGGER fail_delete BEFORE INSERT ON change_history
+                WHEN NEW.kind = 'delete' BEGIN SELECT RAISE(ABORT, 'synthetic'); END""")
+        self.assertEqual(self.post(path, {**delete, "revision": 0, "confirm": original.id})[0], 409)
+        self.assertEqual(len(self.vault.inspect(active["id"]).records), 3)
+        with storage._database(self.vault.catalog, self.vault.key, "rw") as conn, conn:
+            conn.execute("DROP TRIGGER fail_delete")
+        code, result = self.post(path, {**delete, "revision": 0, "confirm": original.id})
+        self.assertEqual(code, 200, result)
+        self.assertEqual(self.get("/api/contact", session=active["id"], id=original.id)[0], 404)
+        for _ in range(3):
+            code, result_active = self.post("/api/session/undo", binding(result["active"]))
+            self.assertEqual(code, 200, result_active)
+            result = {"active": result_active}
+        self.assertEqual(self.vault.inspect(active["id"]).records, (original,))
+        self.assertEqual(self.vault.export(active["id"], selected=None).payload, data)
+        self.assertEqual(self.vault._archive_path(active["id"]).read_bytes(), before)
+
+    def test_apple_group_blocks_member_deletion_and_group_copy(self):
+        apple_id = "00000000-0000-4000-a000-000000000001"
+        data = vcard("North;Avery;;;", "Avery North", f"X-ABUID:{apple_id.upper()}:ABPerson",
+                     "X-ADDRESSBOOKSERVER-UID:synthetic-apple-id") + vcard(
+            "Group;Synthetic;;;", "Synthetic group", "X-ADDRESSBOOKSERVER-KIND:group",
+            f"X-ADDRESSBOOKSERVER-MEMBER:URN:UUID:{apple_id}", "UID:synthetic-group")
+        code, active = self.upload(data)
+        self.assertEqual(code, 201, active)
+        session = active["id"]
+        before = self.vault._archive_path(session).read_bytes()
+        member, group = self.vault.inspect(session).records
+        path = "/api/contact/membership"
+
+        def action(name, identifier, current):
+            return self.post(path, {**binding(current), "action": name, "contact": identifier, "revision": 0,
+                                    "confirm": identifier})
+
+        code, blocked = action("delete", member.id, active)
+        self.assertEqual(code, 409, blocked)
+        self.assertIn("references a contact", blocked["error"])
+        code, blocked = action("duplicate", group.id, active)
+        self.assertEqual(code, 409, blocked)
+        self.assertIn("Group membership", blocked["error"])
+        self.assertEqual(self.get("/api/workspace")[1]["active"]["epoch"], active["epoch"])
+
+        code, result = action("duplicate", member.id, active)
+        self.assertEqual(code, 200, result)
+        copy = self.vault.export(session, selected=(result["contact"]["id"],)).payload
+        self.assertNotIn(b"X-ABUID", copy)
+        self.assertNotIn(b"X-ADDRESSBOOKSERVER-UID", copy)
+        code, retired = action("delete", group.id, result["active"])
+        self.assertEqual(code, 200, retired)
+        code, retired = action("delete", member.id, retired["active"])
+        self.assertEqual(code, 200, retired)
+        current = retired["active"]
+        for _ in range(3):
+            code, current = self.post("/api/session/undo", binding(current))
+            self.assertEqual(code, 200, current)
+        self.assertEqual(self.vault.export(session, selected=None).payload, data)
+        self.assertEqual(self.vault._archive_path(session).read_bytes(), before)
+
+    def test_standard_and_ambiguous_provider_references_block_membership_actions(self):
+        cases = (
+            ("UID:synthetic-related", "RELATED:urn:uuid:SYNTHETIC-RELATED", "references a contact"),
+            ("X-GOOGLE-CONTACT-ID:synthetic-member", "MEMBER:urn:uuid:synthetic-member", "references a contact"),
+            ("EMAIL:linked@example.invalid", "MEMBER:MAILTO:LINKED%40EXAMPLE.INVALID", "references a contact"),
+            ("X-SYNTHETIC-ID;ENCODING=b:YWJj", "MEMBER:urn:uuid:unknown", "unresolved provider reference"),
+        )
+        for identifier, link, reason in cases:
+            with self.subTest(identifier=identifier):
+                data = vcard("North;Avery;;;", "Avery North", identifier) + vcard(
+                    "Group;Synthetic;;;", "Synthetic link", link)
+                code, active = self.upload(data)
+                self.assertEqual(code, 201, active)
+                member, owner = self.vault.inspect(active["id"]).records
+                path = "/api/contact/membership"
+                code, result = self.post(path, {**binding(active), "action": "delete", "contact": member.id,
+                                                "revision": 0, "confirm": member.id})
+                self.assertEqual(code, 409, result)
+                self.assertIn(reason, result["error"])
+                code, result = self.post(path, {**binding(active), "action": "duplicate", "contact": owner.id,
+                                                "revision": 0})
+                self.assertEqual(code, 409, result)
+                self.assertEqual(self.vault.export(active["id"], selected=None).payload, data)
+                self.post("/api/session/close", {"session": active["id"]})
+
+    def test_review_next_unresolved_preserves_filters_across_page_boundary(self):
+        self.post("/api/settings", {"revision": 0, "changes": {"standard": {"modes": {"R027": "P"}}}})
+        data = b"".join(vcard(f"Sample{index};Avery;;;", f"Avery Sample{index}", f"EMAIL:test{index}@EXAMPLE.INVALID")
+                        for index in range(27))
+        code, active = self.upload(data)
+        self.assertEqual(code, 201, active)
+        filters = {"session": active["id"], "rule": "R027", "category": "Email"}
+        page = self.get("/api/review", **filters)[1]
+        next_row = self.get("/api/review", **filters, page=2)[1]["rows"][0]
+        row = page["rows"][-1]
+        code, updated = self.post("/api/review/decide", {**binding(active), "ids": [row["id"]], "status": "skipped",
+            "revisions": {row["contact"]: row["revision"]}, "next": {"rule": "R027", "category": "Email"}})
+        self.assertEqual(code, 200, updated)
+        self.assertEqual(updated["nextFinding"], {"page": 1, "id": next_row["id"]})
+        self.assertEqual(self.get("/api/review", **filters, status="skipped")[1]["rows"][0]["id"], row["id"])
+        contacts = self.get("/api/contacts", session=active["id"], issueCategory="Email", issueStatus="skipped")[1]
+        self.assertEqual([contact["id"] for contact in contacts["contacts"]], [row["contact"]])
+        self.assertEqual(self.get("/api/contacts", session=active["id"], issueStatus="invalid")[0], 400)
+
+    def test_duplicate_decisions_survive_reopen_and_invalidate_changed_evidence(self):
+        first = vcard("North;Avery;;;", "Avery North", "EMAIL:shared@example.invalid", "NOTE:Synthetic first")
+        second = vcard("North;Avery;;;", "Avery North", "EMAIL:shared@example.invalid", "NOTE:Synthetic second")
+        code, active = self.upload(first + second)
+        self.assertEqual(code, 201, active)
+        identifier = active["id"]
+        pair, = self.get("/api/duplicates", session=identifier)[1]["items"]
+        decision = {"decisionKey": pair["decisionKey"], "revisions": pair["revisions"]}
+        route = "/api/merge/decision"
+        code, skipped = self.post(route, {**binding(active), **decision, "status": "skipped"})
+        self.assertEqual(code, 200, skipped)
+        self.assertEqual(self.get("/api/duplicates", session=identifier)[1]["total"], 0)
+        self.assertEqual(self.post(route, {**binding(active), **decision, "status": "rejected"})[0], 409)
+        code, rejected = self.post(route, {**binding(skipped), **decision, "status": "rejected"})
+        self.assertEqual(code, 200, rejected)
+        self.post("/api/session/close", {"session": identifier})
+        reopened = self.post("/api/session/open", {"session": identifier})[1]
+        self.assertEqual(reopened["epoch"], rejected["epoch"])
+        self.assertEqual(self.get("/api/duplicates", session=identifier, status="rejected")[1]["items"][0]["decisionKey"],
+                         pair["decisionKey"])
+        contact = pair["contacts"][0]["id"]
+        detail = self.get("/api/contact", session=identifier, id=contact)[1]
+        note = next(field for field in detail["fields"] if field["name"] == "NOTE")
+        draft = {**binding(reopened), "contact": contact, "revision": detail["revision"],
+                 "edits": [{"name": "NOTE", "index": note["index"], "parts": ["Changed merge evidence"], "label": None}]}
+        token = self.post("/api/contact/validate", draft)[1]["token"]
+        code, edited = self.post("/api/contact/save", {**draft, "token": token})
+        self.assertEqual(code, 200, edited)
+        item, = self.get("/api/duplicates", session=identifier)[1]["items"]
+        self.assertNotEqual(item["decisionKey"], pair["decisionKey"])
+        self.assertEqual(self.get("/api/duplicates", session=identifier, status="rejected")[1]["total"], 0)
+        self.assertEqual(self.post(route, {**binding(edited), **decision, "status": "skipped"})[0], 409)
+        reverted = self.post("/api/session/undo", binding(edited))[1]
+        self.assertEqual(self.get("/api/duplicates", session=identifier, status="rejected")[1]["total"], 1)
+        self.post("/api/session/undo", binding(reverted))
+        self.assertEqual(self.get("/api/duplicates", session=identifier, status="skipped")[1]["total"], 1)
+        self.assertEqual(self.vault.original(identifier)[1], first + second)
+
+    def test_cancel_import_analysis_keeps_verified_backup_and_requires_authentication(self):
+        from contact_manager import review
+
+        started, release = threading.Event(), threading.Event()
+        candidates = review.candidates
+
+        def pause(state, checkpoint=None):
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("Synthetic operation was not resumed")
+            return candidates(state, checkpoint)
+
+        operation = {"X-Contact-Operation": "a" * 32}
+        settings = {"filename": "synthetic.vcf", "name": "Synthetic", "source": "generic",
+                    "destination": "generic", "intent": "cleanup"}
+        headers = {**self.mutation, **operation, "Content-Type": "application/octet-stream",
+                   "X-Contact-Import": quote(json.dumps(settings), safe="")}
+        route = "/api/operation/cancel"
+        with patch.object(review, "candidates", side_effect=pause), ThreadPoolExecutor() as executor:
+            request = executor.submit(self.request, "POST", "/api/import", headers, self.synthetic)
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertEqual(self.request("GET", "/api/operation", operation)[0], 403)
+                code, _, data = self.request("GET", "/api/operation", {**self.auth, **operation})
+                self.assertEqual(code, 200)
+                self.assertIn("Verifying eligible automatic", json.loads(data)["stage"])
+                self.assertEqual(self.request("POST", route, {**self.auth, **operation})[0], 403)
+                code, _, data = self.request("POST", route, {**self.mutation, "X-Contact-Operation": "b" * 32})
+                self.assertEqual(code, 200)
+                self.assertFalse(json.loads(data)["cancelling"])
+                code, _, data = self.request("POST", route, {**self.mutation, **operation})
+                self.assertEqual(code, 200)
+                self.assertTrue(json.loads(data)["cancelling"])
+            finally:
+                release.set()
+            code, _, data = request.result(5)
+        self.assertEqual(code, 409, data)
+        self.assertIn("original backup was verified", json.loads(data)["error"])
+        self.assertIsNone(self.get("/api/workspace")[1]["active"])
+        saved, = self.vault.sessions()
+        self.assertEqual(self.vault.original(saved.id)[1], self.synthetic)
+        self.assertEqual(self.post("/api/session/open", {"session": saved.id})[0], 200)
+
+    def test_cancel_export_after_verification_does_not_publish_file(self):
+        from contact_manager import workspace
+
+        _, active = self.upload()
+        started, release = threading.Event(), threading.Event()
+        verify = workspace.verified_working_vcf
+
+        def pause(*args, **kwargs):
+            verified = verify(*args, **kwargs)
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("Synthetic export was not resumed")
+            return verified
+
+        path = "/api/session/export"
+        payload = {**binding(active), "scope": "all", "selected": None,
+                   "options": {"destination": "generic", "format": "vcf-original", "exclude": False}}
+        code, preview = self.post(path + "/preview", payload)
+        self.assertEqual(code, 200, preview)
+        payload.update(filename="cancel-synthetic.vcf", token=preview["token"], acknowledgeWarnings=True)
+        operation = {"X-Contact-Operation": "c" * 32}
+        headers = {**self.mutation, **operation, "Content-Type": "application/json"}
+        with patch.object(workspace, "verified_working_vcf", side_effect=pause), ThreadPoolExecutor() as executor:
+            request = executor.submit(self.request, "POST", path, headers, json.dumps(payload).encode())
+            try:
+                self.assertTrue(started.wait(5))
+                status, _, data = self.request("GET", "/api/operation", {**self.auth, **operation})
+                self.assertEqual(status, 200)
+                self.assertIn("independently validating", json.loads(data)["stage"])
+                status, _, data = self.request("POST", "/api/operation/cancel", {**self.mutation, **operation})
+                self.assertEqual(status, 200)
+                self.assertTrue(json.loads(data)["cancelling"])
+            finally:
+                release.set()
+            status, headers, data = request.result(5)
+        self.assertEqual(status, 409)
+        self.assertNotIn("Content-Disposition", headers)
+        self.assertNotIn(b"BEGIN:VCARD", data)
+        self.assertEqual(self.get("/api/workspace")[1]["active"]["epoch"], active["epoch"])
+        self.assertEqual(self.vault.original(active["id"])[1], self.synthetic)
 
     def test_restore_original_contact_is_reversible_after_explicit_confirmation(self):
         session, _ = self._review_fixture()

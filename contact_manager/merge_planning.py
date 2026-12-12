@@ -62,6 +62,7 @@ class PairPlan:
     conflicts: tuple[Conflict, ...] = ()
     review_next_pair: bool = False
     fingerprint: str | None = None
+    decision_key: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,7 +201,7 @@ def evidence(cards, *, overrides=None, phone_region=None):
 
 def _decision_fingerprint(match, a, b, alternatives):
     digest = sha256()
-    for value in (*match.contacts, *match.rules, match.mode, *alternatives):
+    for value in (*match.contacts, *match.rules, "pair-review", *alternatives):
         encoded = value.encode("utf-8")
         digest.update(len(encoded).to_bytes(4, "big"))
         digest.update(encoded)
@@ -225,17 +226,17 @@ def analyze(cards: Mapping[str, Card], *, overrides: Mapping[str, Mode] | None =
     preview_properties = 0
     preview_overflow = set()
     for match in matches:
-        if match.mode == Mode.MANUAL:
-            plans.append(PairPlan(match))
-            continue
         left, right = match.contacts
         a, b = cards[left], cards[right]
+        alternatives = sorted((neighbors[left] | neighbors[right]) - {left, right})
+        if match.mode == Mode.MANUAL:
+            plans.append(PairPlan(match, decision_key=_decision_fingerprint(match, a, b, alternatives)))
+            continue
         property_count = len(a.properties) + len(b.properties)
         if preview_properties + property_count > MAX_PREVIEW_PROPERTIES:
             preview_overflow.update(match.contacts)
             continue
         preview_properties += property_count
-        alternatives = sorted((neighbors[left] | neighbors[right]) - {left, right})
         next_pair = bool(alternatives or left in crowded or right in crowded)
         retained, conflicts = _preview(left, right, a, b)
         for conflict in _property_conflicts(left, right, a, b):
@@ -252,9 +253,11 @@ def analyze(cards: Mapping[str, Card], *, overrides: Mapping[str, Mode] | None =
             rules = (*rules, "R103")
         mode = Mode.APPROVAL if conflicts or next_pair else match.mode
         match = replace(match, mode=mode, rules=rules)
-        key = _decision_fingerprint(match, a, b, alternatives)
+        decision_key = _decision_fingerprint(match, a, b, alternatives)
+        key = sha256(f"{decision_key}:{mode}".encode()).hexdigest()
         if key not in declined:
-            plans.append(PairPlan(match, retained, tuple(conflicts), next_pair, key))
+            plans.append(PairPlan(match, retained, tuple(conflicts), next_pair, key,
+                                  decision_key))
     notices = tuple(
         [
             Notice(identifier, "R103", "Shared keys or numerous candidates exceed the comparison or preview limit. Review contacts individually.")

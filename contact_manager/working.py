@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
-from . import preferences, vcf
+from . import contact_links, preferences, vcf
 from .storage import Record, Snapshot, StorageError, Vault, _database
 
 EDITABLE = frozenset({"FN", "N", "NICKNAME", "ORG", "TITLE", "ROLE", "TEL", "EMAIL",
@@ -59,14 +59,14 @@ def _membership(conn, original: Snapshot) -> tuple[dict[str, vcf.Card], set[str]
             if baseline is not None and key in expected:
                 inspection = vcf.inspect(baseline)
                 if not inspection.exportable or len(inspection.cards) != 1:
-                    raise StorageError("A spreadsheet contact baseline failed integrity validation.")
+                    raise StorageError("An added contact baseline failed integrity validation.")
                 added[key] = inspection.cards[0]
             elif baseline is not None or key not in originals:
-                raise StorageError("Spreadsheet contact membership does not match the verified index.")
+                raise StorageError("Working contact membership does not match the verified index.")
             if not present:
                 removed.add(key)
     if added.keys() != expected:
-        raise StorageError("A spreadsheet contact baseline is missing.")
+        raise StorageError("An added contact baseline is missing.")
     return added, removed
 
 
@@ -381,11 +381,11 @@ def transact(vault: Vault, session: str, basis: str, epoch: int | None, kind: st
             else:
                 merges[source] = survivor
         sources = _sources(originals, merges)
-        if (update.presence and kind not in {"spreadsheet", "restore_session", "restore_contact"}
-                or update.additions and kind != "spreadsheet"
+        if (update.presence and kind not in {"spreadsheet", "restore_session", "restore_contact", "create", "delete", "duplicate"}
+                or update.additions and kind not in {"spreadsheet", "create", "duplicate"}
                 or update.additions.keys() & originals.keys()
                 or any(update.presence.get(key) is not True for key in update.additions)):
-            raise StorageError("Invalid spreadsheet contact membership change.")
+            raise StorageError("Invalid working contact membership change.")
         for contact, present in update.presence.items():
             if ((contact not in originals and contact not in update.additions) or type(present) is not bool
                     or contact in merges or contact in sources):
@@ -394,6 +394,9 @@ def transact(vault: Vault, session: str, basis: str, epoch: int | None, kind: st
             if before != present:
                 changes["presence"][contact] = [before, present]
                 touched.add(contact)
+        if kind in {"delete", "spreadsheet"}:
+            contact_links.check_deletions(state.snapshot.records, {
+                contact for contact, (_, present) in changes["presence"].items() if not present})
         _add_baselines(conn, session, update.additions)
         for contact, card in update.cards.items():
             if contact not in originals or not restoring and contact not in current:
@@ -454,7 +457,7 @@ def undo(vault: Vault, session: str, basis: str, epoch: int) -> State:
             inverse["merges"][source] = [after, before]
         for contact, (before, after) in changes.get("presence", {}).items():
             if (contact not in state.removed) != after:
-                raise StorageError("The latest spreadsheet action no longer matches undo history.")
+                raise StorageError("The latest membership action no longer matches undo history.")
             _store_presence(conn, session, contact, before)
             inverse["presence"][contact] = [after, before]
         conn.execute("UPDATE change_history SET undone = 1 WHERE id = ?", (id_,))
@@ -478,7 +481,8 @@ def restoration(state: State, contact: str | None) -> Update:
         if contact in state.merged or contact in state.merged.values():
             raise StorageError("This contact belongs to an active merge. Undo the merge or restore the whole session.")
         affected = {contact} if state.patches.get(contact) is not None else set()
-        decisions = {key: None for key, row in state.decisions.items() if row.get("contact") == contact}
+        decisions = {key: None for key, row in state.decisions.items()
+                     if row.get("contact") == contact or contact in row.get("contacts", ())}
         merges = {}
         presence = {contact: True} if contact in state.removed else {}
     return Update({key: originals[key] for key in sorted(affected)}, decisions,

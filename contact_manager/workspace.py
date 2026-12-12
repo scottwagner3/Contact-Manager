@@ -8,10 +8,11 @@ import unicodedata
 from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 from hashlib import sha256
+from uuid import uuid4
 
-from . import history, merge_actions, migration, name_rules, preferences, providers, review, spreadsheet, working
+from . import contact_links, history, merge_actions, migration, modified_export, name_rules, preferences, providers, review, spreadsheet, vcf, working
 from .contact_fields import split_value, unescape
-from .storage import ImportSetup, Snapshot, Vault, _database, validate_filename, verified_working_vcf
+from .storage import ImportSetup, Record, Snapshot, StorageError, Vault, _database, validate_filename, verified_working_vcf
 from .vcf import Card, Property
 
 EDITABLE = working.EDITABLE
@@ -29,6 +30,10 @@ class WorkspaceError(ValueError):
     def __init__(self, message: str, status: int = 400):
         super().__init__(message)
         self.status = status
+
+
+def _quiet_progress(stage, **options):
+    pass
 
 
 def _key(value: str) -> str:
@@ -157,20 +162,29 @@ class ActiveSession:
                 "fields": [_field(i, prop, linked) for i, prop in enumerate(card.properties[:MAX_DETAIL_FIELDS])],
                 "omittedFields": max(0, len(card.properties) - MAX_DETAIL_FIELDS)}
 
-    def browse(self, options: dict[str, str]) -> dict:
+    def browse(self, options: dict[str, str], findings=()) -> dict:
         search = options.get("search", "")
         sort = options.get("sort", "name")
         direction = options.get("direction", "asc")
         category = options.get("filter", "all")
+        issue_category, issue_status = (options.get(key, "") for key in ("issueCategory", "issueStatus"))
         page = options.get("page", "1")
         if (len(search) > 200 or sort not in {"name", "organization", "email"}
                 or direction not in {"asc", "desc"} or category not in
                 {"all", "person", "business", "other", "missing-phone", "missing-email"}
+                or issue_category and issue_category not in {spec["category"] for spec in preferences.rule_specs()}
+                or issue_status not in {"", "pending", "skipped", "accepted", "rejected"}
                 or not re.fullmatch(r"[1-9][0-9]{0,4}", page)):
             raise WorkspaceError("Choose valid contact search, filter and sort options.")
         words = _key(search).split()
         rows = []
+        matched = None
+        if issue_category or issue_status:
+            matched = {row["contact"] for row in findings if (not issue_category or row["category"] == issue_category)
+                       and (not issue_status or row["status"] == issue_status)}
         for row in self.summaries:
+            if matched is not None and row["id"] not in matched:
+                continue
             if category.startswith("missing-"):
                 if row[category.removeprefix("missing-")]:
                     continue
@@ -192,14 +206,15 @@ class Workspace:
         self._draft_key = secrets.token_bytes(32)
         self._workbook_key = hmac.digest(vault.key, b"Contact Manager XLSX authentication", "sha256")
 
-    def _activate(self, state: working.State, setup: ImportSetup | None):
-        self.active = ActiveSession.from_state(state, setup)
-        self._pairs = None
-        self._rows = review.available(state, review.candidates(state))
+    def _activate(self, state: working.State, setup: ImportSetup | None, *, findings=None):
+        active = ActiveSession.from_state(state, setup)
+        rows = review.available(state, review.candidates(state) if findings is None else findings)
+        self.active, self._rows, self._pairs = active, rows, None
         return self.public()
 
     def public(self):
-        return {**self.active.public(), "review": review.counts(self._rows)} if self.active else None
+        return ({**self.active.public(), "review": review.counts(self._rows),
+                 "issueCategories": sorted({row["category"] for row in self._rows})} if self.active else None)
 
     def home(self) -> dict:
         if self.active:
@@ -209,6 +224,9 @@ class Workspace:
         return {"active": self.public(), "sessions": [asdict(saved) for saved in self.vault.sessions()],
                 "recentSession": preferences.recent(self.vault), "settings": preferences.read(self.vault).public(),
                 "providerCatalog": providers.catalog()}
+
+    def browse(self, active, filters):
+        return active.browse(filters, self._rows)
 
     def settings(self):
         return {"settings": preferences.read(self.vault).public(), "rules": preferences.rule_specs(),
@@ -267,18 +285,64 @@ class Workspace:
         if self.active is not None:
             raise WorkspaceError("Close the active session before opening another.", 409)
 
-    def open(self, identifier):
+    def open(self, identifier, *, progress=_quiet_progress):
         self._require_closed()
         saved = next((item for item in self.vault.sessions() if item.id == identifier), None)
         if saved is None:
             raise WorkspaceError("That saved session could not be found.", 404)
-        return self._activate(working.reopen(self.vault, saved.id), saved.setup)
+        progress("Checking the original backup…")
+        state = working.reopen(self.vault, saved.id)
+        def checkpoint():
+            progress("Analyzing saved working contacts…", cancelled="Opening cancelled. The saved session is still available.")
+        checkpoint()
+        findings = review.candidates(state, checkpoint)
+        progress("Opening verified session…", cancellable=False, cancelled="Opening cancelled. The saved session is still available.")
+        return self._activate(state, saved.setup, findings=findings)
 
-    def import_bytes(self, filename: str, data: bytes, setup: ImportSetup):
+    def import_bytes(self, filename: str, data: bytes, setup: ImportSetup, *, progress=_quiet_progress):
         self._require_closed()
+        progress("Verifying and saving the original backup…", cancellable=False, cancelled="Import cancelled before saving.")
         snapshot = self.vault.import_bytes(filename, data, setup=setup)
+        message = "Analysis cancelled. Open the saved session from the dashboard to resume. Its original backup was verified."
+        def checkpoint():
+            progress("Analyzing verified working contacts…", cancelled=message)
+        checkpoint()
         state = working.read(self.vault, snapshot.id)
-        return self._activate(state, setup)
+        if state.migration_only or any(issue.blocking for issue in state.original.issues):
+            progress("Opening verified import…", cancellable=False, cancelled=message)
+            return self._activate(state, setup)
+        try:
+            state, findings = self._automatic(state, progress, message)
+        except (StorageError, OSError):
+            return {**self._activate(working.read(self.vault, snapshot.id), setup),
+                    "automaticError": "The backup was verified, but safe corrections could not be saved. Review the current findings."}
+        progress("Rechecking findings after saved corrections…", cancellable=False)
+        return self._activate(state, setup, findings=findings)
+
+    def _automatic(self, state, progress, cancelled):
+        findings = None
+
+        def checkpoint():
+            progress("Verifying eligible automatic corrections…", cancelled=cancelled)
+
+        def prepare(current):
+            nonlocal findings
+            findings = review.candidates(current, checkpoint)
+            result = review.automatic(current, findings)
+            progress("Saving encrypted corrections and history…", cancellable=False, cancelled=cancelled)
+            return result
+        checkpoint()
+        updated = working.transact(self.vault, state.snapshot.id, state.original.sha256, state.epoch, "automatic", prepare)
+        return updated, findings if updated.epoch == state.epoch else None
+
+    def apply_automatic(self, payload, *, progress=_quiet_progress):
+        active = self.require_active(payload.get("session"))
+        state = active.state
+        if payload.get("basis") != state.original.sha256 or self._epoch(payload) != state.epoch:
+            raise WorkspaceError("The workspace changed. Refresh the cleanup findings.", 409)
+        state, findings = self._automatic(state, progress, "Cleanup cancelled. No corrections were saved.")
+        progress("Rechecking findings after saved corrections…", cancellable=False)
+        return self._activate(state, active.setup, findings=findings)
 
     def close(self, identifier):
         self.require_active(identifier)
@@ -303,11 +367,23 @@ class Workspace:
 
     def decide(self, payload):
         active = self.require_active(payload.get("session"))
+        filters = payload.get("next")
+        previous = self._review_cursor(filters)
         state = working.transact(self.vault, active.snapshot.id, payload.get("basis"), self._epoch(payload),
                                  "review", lambda state: review.update(
                                      state, payload.get("ids"), payload.get("status"), payload.get("choice"),
                                      payload.get("revisions")))
-        return self._activate(state, active.setup)
+        result = self._activate(state, active.setup)
+        if filters is not None:
+            result["nextFinding"] = review.next_pending(previous, self._rows, set(payload["ids"]), filters)
+        return result
+
+    def _review_cursor(self, filters):
+        if filters is None:
+            return ()
+        if not isinstance(filters, dict) or filters.keys() - {"category", "rule", "contact"}:
+            raise WorkspaceError("Choose valid review navigation filters.")
+        return review._filtered(self._rows, {**filters, "status": "all"})
 
     def undo(self, payload):
         active = self.require_active(payload.get("session"))
@@ -321,17 +397,27 @@ class Workspace:
 
     def duplicate_page(self, active, filters):
         page = filters.get("page", "1")
-        if not re.fullmatch(r"[1-9][0-9]{0,4}", page):
-            raise WorkspaceError("Choose a valid duplicate page.")
+        status = filters.get("status", "pending")
+        if not re.fullmatch(r"[1-9][0-9]{0,4}", page) or status not in ("pending", "rejected", "skipped"):
+            raise WorkspaceError("Choose a valid duplicate page and status.")
         analysis = self._duplicates(active)
+        selected = [item for item in analysis.pairs if merge_actions.decision_status(active.state, item) == status]
         names = {row["id"]: row["name"] for row in active.summaries}
         start = (int(page) - 1) * 25
         return {"items": [
             {"contacts": [{"id": identifier, "name": names[identifier]} for identifier in item.match.contacts],
-             "fingerprint": item.fingerprint, "rules": item.match.rules, "reason": item.match.reason}
-            for item in analysis.pairs[start:start + 25]
-        ], "total": len(analysis.pairs), "pageSize": 25,
+             "fingerprint": item.fingerprint, "rules": item.match.rules, "reason": item.match.reason,
+             "decisionKey": item.decision_key, "status": status,
+             "revisions": {identifier: active.state.revisions.get(identifier, 0) for identifier in item.match.contacts}}
+            for item in selected[start:start + 25]
+        ], "total": len(selected), "pageSize": 25,
                 "noticeCount": len(analysis.notices)}
+
+    def duplicate_decision(self, payload):
+        active = self.require_active(payload.get("session"))
+        state = working.transact(self.vault, active.snapshot.id, payload.get("basis"), self._epoch(payload),
+                                 "duplicate_decision", lambda state: merge_actions.decide(state, payload))
+        return self._activate(state, active.setup)
 
     def merge_preview(self, payload):
         active = self.require_active(payload.get("session"))
@@ -387,20 +473,24 @@ class Workspace:
         value = ["destination-export-v1", state.original.id, state.original.sha256, state.epoch, selected, asdict(options)]
         return hmac.digest(self._draft_key, json.dumps(value, sort_keys=True).encode(), "sha256").hex()
 
-    def export_preview(self, payload, *, report=False):
+    def export_preview(self, payload, *, report=False, progress=_quiet_progress):
+        progress("Checking backup and contact selection…")
         active, selected = self._export_selection(payload)
         options = migration.Options.parse(payload.get("options"))
         with self.vault.export_snapshot(active.snapshot.id, selected=selected, expected_epoch=self._epoch(payload)) as (state, _, records):
             if state.original.sha256 != payload.get("basis"):
                 raise WorkspaceError("The verified source changed. Refresh the export selection.", 409)
+            progress("Analyzing destination compatibility…")
             plan = self._export_plan(state, records, options)
             result = plan.public(full=report)
+            progress("Preparing compatibility results…", cancellable=False)
             if report:
                 return result
             result["token"] = None if result["counts"].get("block") else self._approval_token(state, selected, options)
             return result
 
-    def export(self, payload):
+    def export(self, payload, *, progress=_quiet_progress):
+        progress("Checking backup and contact selection…")
         active, selected = self._export_selection(payload)
         filename = payload.get("filename")
         if "options" not in payload:
@@ -418,6 +508,7 @@ class Workspace:
                     or not re.fullmatch(r"[a-f0-9]{64}", token)
                     or not hmac.compare_digest(token, self._approval_token(state, selected, options))):
                 raise WorkspaceError("Review the current destination, contact selection and format before exporting.", 409)
+            progress("Analyzing destination compatibility…")
             plan = self._export_plan(state, records, options)
             counts = plan.findings.counts()
             if counts.get("block"):
@@ -428,6 +519,7 @@ class Workspace:
                 raise WorkspaceError("Approve the listed destination transformations before exporting.", 409)
             if counts.get("exclude") and payload.get("approveExclusions") is not True:
                 raise WorkspaceError("Approve the listed exclusions before exporting.", 409)
+            progress("Generating and independently validating export…")
             if options.format == "vcf-original":
                 return filename, verified_working_vcf(state, data, records, all_contacts=selected is None,
                                                       acknowledge_warnings=True)
@@ -470,6 +562,8 @@ class Workspace:
             plan = spreadsheet.plan(parsed, self._workbook_key, state)
             summary = plan.summary()
         if not apply:
+            if state is not None:
+                contact_links.check_deletions(state.snapshot.records, plan.removed)
             return {**summary, "token": token if plan.detail else None, "standalone": state is None}
         if state is None:
             if not plan.added:
@@ -522,6 +616,10 @@ class Workspace:
         if (type(revision) is not int or not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token)
                 or not hmac.compare_digest(token, self._stage_token(payload))):
             raise WorkspaceError("Stage the current draft before saving it.", 409)
+        filters, finding = payload.get("next"), payload.get("finding")
+        previous = self._review_cursor(filters)
+        if filters is not None and (not isinstance(finding, str) or not re.fullmatch(r"[0-9a-f]{64}", finding)):
+            raise WorkspaceError("Choose a valid finding to resume review.")
 
         def prepare(state):
             card = next((record.card for record in state.snapshot.records if record.id == contact), None)
@@ -531,7 +629,55 @@ class Workspace:
             return working.Update({contact: edited}, {}, {contact: revision})
 
         state = working.transact(self.vault, active.snapshot.id, payload.get("basis"), None, "manual", prepare)
-        return self._activate(state, active.setup)
+        result = self._activate(state, active.setup)
+        if filters is not None:
+            result["nextFinding"] = review.next_pending(previous, self._rows, {finding}, filters)
+        return result
+
+    def contact_membership(self, payload):
+        active = self.require_active(payload.get("session"))
+        action, source = payload.get("action"), payload.get("contact")
+        if action not in ("create", "delete", "duplicate") or action == "create" and source is not None:
+            raise WorkspaceError("Choose a supported contact action.")
+        if action == "delete" and payload.get("confirm") != source:
+            raise WorkspaceError("Confirm deletion of this exact working contact.")
+        identifier = str(uuid4()) if action != "delete" else source
+
+        def prepare(state):
+            revision = 0
+            card = None
+            if action != "create":
+                if not isinstance(source, str):
+                    raise WorkspaceError("Choose the original working contact.")
+                card = merge_actions.records(state).get(source)
+                revision = payload.get("revision")
+                if card is None or type(revision) is not int or revision != state.revisions.get(source, 0):
+                    raise WorkspaceError("The contact changed. Reopen it and review the current values.", 409)
+                if source in state.merged.values():
+                    raise WorkspaceError("Undo the active merge or restore the session before using this action.", 409)
+            if action == "delete":
+                return working.Update({}, {}, {source: revision}, presence={source: False})
+            if len(state.snapshot.records) >= vcf.MAX_RECORDS:
+                raise WorkspaceError("The working session has reached the contact limit.")
+            if card is None:
+                name = _edit_value("FN", [payload.get("name")])
+                card = Card(0, 0, "4.0", (Property("", "VERSION", (), b"4.0", "4.0"),
+                                          Property("", "FN", (), name.encode(), name)))
+            else:
+                card = replace(card, properties=contact_links.copy_properties(card))
+            record = Record(identifier, card)
+            try:
+                data = modified_export.render(b"", (), (record,))
+                modified_export.verify(data, b"", (), (record,))
+            except vcf.VcfError:
+                raise WorkspaceError("This contact could not be copied or created without changing its data or encoding.", 422) from None
+            return working.Update({}, {}, {identifier: 0}, detail={"source": source} if source else {},
+                                  presence={identifier: True}, additions={identifier: data})
+
+        state = working.transact(self.vault, active.snapshot.id, payload.get("basis"), self._epoch(payload), action, prepare)
+        result = self._activate(state, active.setup)
+        contact = _summary(identifier, self.active.cards[identifier]) if action != "delete" else None
+        return {"active": result, "contact": contact}
 
 
 @lru_cache(maxsize=16)

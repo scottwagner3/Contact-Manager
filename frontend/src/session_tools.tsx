@@ -22,27 +22,48 @@ function PropertyList({items}: {items: PropertyPreview[]}) {
   </div>)}</dl>;
 }
 
-export function Duplicates({active, hasDrafts, saved, refresh}: {
+export function Duplicates({active, hasDrafts, saved, refresh, decided}: {
   active: Active; hasDrafts: (ids: string[]) => boolean;
   saved: (active: Active, ids: string[]) => void; refresh: () => Promise<void>;
+  decided: (active: Active, message: string) => void;
 }) {
   const [list, setList] = useState<DuplicatePage | null>(null);
   const [page, setPage] = useState(1);
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState("");
   const [pair, setPair] = useState<Duplicate | null>(null);
+  const [status, setStatus] = useState<Duplicate["status"]>("pending");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
     setError("");
     setList(null);
-    api.duplicates(active, page, controller.signal).then(setList).catch(failure => {
+    api.duplicates(active, page, status, controller.signal).then(setList).catch(failure => {
       if (!controller.signal.aborted) setError(errorMessage(failure));
     });
     return () => controller.abort();
-  }, [active.id, active.epoch, page, attempt]);
+  }, [active.id, active.epoch, page, status, attempt]);
+
+  async function decide(item: Duplicate, status: Duplicate["status"]) {
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await api.decideDuplicate(active, item, status);
+      setPage(1);
+      setPair(null);
+      decided(updated, status === "pending" ? "Pair returned to pending." :
+        status === "skipped" ? "Pair skipped for this session." : "Pair rejected for this session.");
+    } catch (failure) {setError(errorMessage(failure));}
+    finally {setBusy(false);}
+  }
 
   return <section className="panel review-panel" aria-label="Duplicate candidates">
+    <label className="field">Duplicate status<select value={status} disabled={busy} onChange={event => {
+      setStatus(event.target.value as Duplicate["status"]); setPage(1); setPair(null);
+    }}>
+      <option value="pending">Pending</option><option value="skipped">Skipped</option><option value="rejected">Rejected</option>
+    </select></label>
     {error && <p role="alert" className="notice error">{error}</p>}
     {!list && !error && <p role="status">Recomputing duplicate candidates…</p>}
     {list && <p role="status">{list.total} duplicate pairs
@@ -53,10 +74,16 @@ export function Duplicates({active, hasDrafts, saved, refresh}: {
       {list?.items.map(item => <li key={item.contacts.map(contact => contact.id).join(":")}>
         <div><strong>{item.contacts.map(contact => contact.name).join(" / ")}</strong>
           <p>{item.reason} · {item.rules.join(", ")}</p></div>
-        {item.fingerprint && <button className="secondary" onClick={() => setPair(item)}>Preview merge</button>}
+        <div className="actions">
+          {status === "pending" ? <>
+            {item.fingerprint && <button className="secondary" disabled={busy} onClick={() => setPair(item)}>Preview merge</button>}
+            <button className="secondary" disabled={busy || !!pair} onClick={() => void decide(item, "skipped")}>Skip pair</button>
+            <button className="secondary" disabled={busy || !!pair} onClick={() => void decide(item, "rejected")}>Reject pair</button>
+          </> : <button className="secondary" disabled={busy} onClick={() => void decide(item, "pending")}>Return to pending</button>}
+        </div>
       </li>)}
     </ul>
-    {list && <Pager page={page} total={list.total} size={list.pageSize} update={setPage} busy={false}/>}
+    {list && <Pager page={page} total={list.total} size={list.pageSize} update={setPage} busy={busy}/>}
     {pair && <PairEditor key={pair.fingerprint} pair={pair} active={active} hasDrafts={hasDrafts}
       cancel={() => setPair(null)}
       refresh={async () => { setPair(null); await refresh(); setAttempt(value => value + 1); }}
@@ -150,7 +177,8 @@ function PairEditor({pair, active, hasDrafts, saved, refresh, cancel}: {
   </section>;
 }
 
-const kinds: Record<string, string> = {manual: "Manual edit", review: "Review decision", merge: "Merge",
+const kinds: Record<string, string> = {manual: "Manual edit", review: "Review decision", automatic: "Automatic corrections", merge: "Merge",
+  duplicate_decision: "Duplicate decision", create: "Contact added", delete: "Contact deleted", duplicate: "Contact duplicated",
   spreadsheet: "Spreadsheet import", settings: "Cleanup settings", undo: "Undo",
   restore_contact: "Contact restore", restore_session: "Session restore"};
 

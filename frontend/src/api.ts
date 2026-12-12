@@ -1,11 +1,13 @@
 export type Setup = {name: string; source: string; destination: string; intent: "cleanup" | "migration" | "combined"};
 export type Saved = {id: string; filename: string; imported_at: string; contacts: number; setup: Setup | null; backup_available?: boolean};
 export type Issue = {code: string; line: number; blocking: boolean};
-export type ReviewCounts = {pending: number; accepted: number; rejected: number; skipped: number; categories: Record<string, number>};
+export type ReviewCounts = {pending: number; accepted: number; rejected: number; skipped: number; automatic: number; categories: Record<string, number>};
+export type OperationStatus = {stage: string; cancelling: boolean; cancellable: boolean};
 export type Active = Saved & {name: string; basis: string; backup_name: string; issues: Issue[];
   epoch: number; modified: boolean; mergedCount: number; undoAvailable: boolean; migrationOnly: boolean;
   preferences: {standard: Profile; overrides: Overrides; effective: Profile}; review: ReviewCounts;
-  sourceInspection: SourceInspection};
+  sourceInspection: SourceInspection; issueCategories: string[]; automaticError?: string;
+  nextFinding?: {id: string | null; page: number}};
 export type SourceInspection = {format: string; versions: Record<string, number>; provider: string | null;
   marked: number; message: string; mismatch: boolean; legacyTextCards: number; linkedCards: number; photoCards: number};
 export type Provider = {name: string; formats: string[]; source: string; destination: string; help: string | null};
@@ -30,15 +32,18 @@ export type SettingsInfo = {settings: Settings; rules: RuleSpec[]; regions: stri
 export type StorageInfo = {sessions: Saved[]; retentionDays: number;
   backups: {id: string; filename: string | null; imported_at: string | null; due: boolean; available: boolean}[]};
 export type Decision = "accepted" | "rejected" | "skipped";
+export type ReviewFilters = {category: string; rule: string; contact: string};
+export type ReviewCursor = {finding: string; filters: ReviewFilters};
 export type ReviewRow = {id: string; contact: string; contactName: string; revision: number; rule: string;
   category: string; reason: string; confidence: string; mode: "A" | "P" | "M"; blockedBy: string[];
-  choices: string[]; eligible: boolean; status: "pending" | Decision;
+  choices: string[]; eligible: boolean; status: "pending" | Decision; automatic?: boolean;
   fields: {name: string; index: number; value: string}[];
   changes: {field: {name: string; index: number | null}; before: string | null; after: string | null;
     parameters: [string, string][] | null}[]};
 export type ReviewPage = {rows: ReviewRow[]; total: number; pageSize: number; rules: string[]; categories: string[]; counts: ReviewCounts};
 export type Duplicate = {
   contacts: {id: string; name: string}[]; fingerprint: string | null; rules: string[]; reason: string;
+  decisionKey: string; status: "pending" | "rejected" | "skipped"; revisions: Record<string, number>;
 };
 export type DuplicatePage = {items: Duplicate[]; total: number; pageSize: number; noticeCount: number};
 export type PropertyPreview = {name: string; group: string; value: string; parameters: [string, string][]};
@@ -117,10 +122,13 @@ async function checked(response: Response) {
   return response;
 }
 
-async function request(path: string, data?: object, signal?: AbortSignal) {
+async function request(path: string, data?: object, signal?: AbortSignal, operation?: string) {
+  const headers: Record<string, string> = data === undefined ? {...auth} :
+    {...auth, "Content-Type": "application/json", "X-Contact-CSRF": csrf};
+  if (operation) headers["X-Contact-Operation"] = operation;
   return checked(await fetch(path, {
     method: data === undefined ? "GET" : "POST", signal, mode: "same-origin",
-    headers: data === undefined ? auth : {...auth, "Content-Type": "application/json", "X-Contact-CSRF": csrf},
+    headers,
     body: data === undefined ? undefined : JSON.stringify(data),
   }));
 }
@@ -176,7 +184,17 @@ export const api = {
     const encoded = response.headers.get("Content-Disposition")?.split("filename*=UTF-8''")[1];
     await saveDownload(response, encoded ? decodeURIComponent(encoded) : "original-backup.vcf");
   },
-  async open(session: string): Promise<Active> { return (await request("/api/session/open", {session})).json(); },
+  async operationStatus(id: string, signal?: AbortSignal): Promise<OperationStatus> {
+    return (await request("/api/operation", undefined, signal, id)).json();
+  },
+  async cancelOperation(id: string): Promise<OperationStatus> {
+    // No request body is needed for cancellation. The normal POST credentials still apply.
+    return checked(await fetch("/api/operation/cancel", {method: "POST", mode: "same-origin",
+      headers: {...auth, "X-Contact-CSRF": csrf, "X-Contact-Operation": id}})).then(response => response.json());
+  },
+  async open(session: string, operation?: string): Promise<Active> {
+    return (await request("/api/session/open", {session}, undefined, operation)).json();
+  },
   async close(session: string) { await request("/api/session/close", {session}); },
   async contacts(query: Record<string, string>, signal: AbortSignal): Promise<List> {
     return (await request("/api/contacts?" + new URLSearchParams(query), undefined, signal)).json();
@@ -187,24 +205,37 @@ export const api = {
   async stage(session: string, contact: Detail, edits: Edit[]): Promise<{state: "staged"; token?: string; warnings: Draft["warnings"]}> {
     return (await request("/api/contact/validate", draftPayload(session, contact, edits))).json();
   },
-  async save(session: string, contact: Detail, draft: Draft): Promise<Active> {
-    return (await request("/api/contact/save", {...draftPayload(session, contact, draft.edits), token: draft.token})).json();
+  async save(session: string, contact: Detail, draft: Draft, resume?: ReviewCursor | null): Promise<Active> {
+    return (await request("/api/contact/save", {...draftPayload(session, contact, draft.edits), token: draft.token,
+      next: resume?.filters, finding: resume?.finding})).json();
+  },
+  async membership(active: Active, action: "create" | "delete" | "duplicate", name?: string, detail?: Detail):
+    Promise<{active: Active; contact: Contact | null}> {
+    return (await request("/api/contact/membership", {...basis(active), action, name, contact: detail?.id,
+      revision: detail?.revision, confirm: action === "delete" ? detail?.id : undefined})).json();
   },
   async review(query: Record<string, string>, signal: AbortSignal): Promise<ReviewPage> {
     return (await request("/api/review?" + new URLSearchParams(query), undefined, signal)).json();
   },
-  async decide(active: Active, rows: ReviewRow[], status: Decision, choice?: string): Promise<Active> {
+  async decide(active: Active, rows: ReviewRow[], status: Decision, choice?: string, next?: ReviewFilters): Promise<Active> {
     return (await request("/api/review/decide", {
-      session: active.id, basis: active.basis, epoch: active.epoch, choice, status,
+      session: active.id, basis: active.basis, epoch: active.epoch, choice, status, next,
       ids: rows.map(row => row.id), revisions: Object.fromEntries(rows.map(row => [row.contact, row.revision])),
     })).json();
+  },
+  async automatic(active: Active, operation?: string): Promise<Active> {
+    return (await request("/api/review/automatic", basis(active), undefined, operation)).json();
   },
   async undo(active: Active): Promise<Active> {
     return (await request("/api/session/undo", {session: active.id, basis: active.basis, epoch: active.epoch})).json();
   },
-  async duplicates(active: Active, page: number, signal: AbortSignal): Promise<DuplicatePage> {
-    return (await request("/api/duplicates?" + new URLSearchParams({session: active.id, page: String(page)}),
+  async duplicates(active: Active, page: number, status: Duplicate["status"], signal: AbortSignal): Promise<DuplicatePage> {
+    return (await request("/api/duplicates?" + new URLSearchParams({session: active.id, page: String(page), status}),
       undefined, signal)).json();
+  },
+  async decideDuplicate(active: Active, pair: Duplicate, status: Duplicate["status"]): Promise<Active> {
+    return (await request("/api/merge/decision", {...basis(active), decisionKey: pair.decisionKey,
+      revisions: pair.revisions, status})).json();
   },
   async previewMerge(active: Active, fingerprint: string, survivor: string, selections: Record<string, string>,
     signal: AbortSignal): Promise<MergePreview> {
@@ -225,16 +256,17 @@ export const api = {
     return (await request("/api/history/event?" + new URLSearchParams({session: active.id, id: String(id),
       page: String(page)}), undefined, signal)).json();
   },
-  async compatibility(active: Active, options: ExportOptions, selected: string[] | null): Promise<CompatibilityPreview> {
-    return (await request("/api/session/export/preview", exportPayload(active, options, selected))).json();
+  async compatibility(active: Active, options: ExportOptions, selected: string[] | null, operation?: string): Promise<CompatibilityPreview> {
+    return (await request("/api/session/export/preview", exportPayload(active, options, selected), undefined, operation)).json();
   },
-  async compatibilityReport(active: Active, options: ExportOptions, selected: string[] | null) {
-    await saveDownload(await request("/api/session/export/report", exportPayload(active, options, selected)),
+  async compatibilityReport(active: Active, options: ExportOptions, selected: string[] | null, operation?: string) {
+    await saveDownload(await request("/api/session/export/report", exportPayload(active, options, selected), undefined, operation),
       "contact-compatibility-report.json");
   },
   async export(active: Active, options: ExportOptions, selected: string[] | null, filename: string, token: string,
-    approval: ExportApproval) {
-    const response = await request("/api/session/export", {...exportPayload(active, options, selected), filename, token, ...approval});
+    approval: ExportApproval, operation?: string) {
+    const response = await request("/api/session/export", {...exportPayload(active, options, selected), filename, token, ...approval},
+      undefined, operation);
     await saveDownload(response, filename);
     return {count: Number(response.headers.get("X-Contact-Count")), hash: response.headers.get("X-Contact-SHA256")};
   },
@@ -245,8 +277,8 @@ export const api = {
   async spreadsheetTemplate() {
     await saveDownload(await request("/api/spreadsheet/template"), "contact-template.xlsx");
   },
-  async spreadsheetDownload(active: Active, format: "xlsx" | "csv", selected: string[] | null, acknowledged = false) {
-    const response = await request("/api/spreadsheet/download", {...basis(active), format, selected, acknowledged});
+  async spreadsheetDownload(active: Active, format: "xlsx" | "csv", selected: string[] | null, acknowledged = false, operation?: string) {
+    const response = await request("/api/spreadsheet/download", {...basis(active), format, selected, acknowledged}, undefined, operation);
     await saveDownload(response, format === "xlsx" ? "working-contacts.xlsx" : "original-contacts.csv");
   },
   async spreadsheetPreview(active: Active | null, file: File): Promise<SpreadsheetPreview> {
@@ -255,13 +287,14 @@ export const api = {
   async spreadsheetApply(active: Active | null, file: File, token: string): Promise<Active> {
     return (await workbookUpload("/api/spreadsheet/apply", active, file, token)).json();
   },
-  upload(file: File, setup: Setup, progress: (value: number | null) => void): Promise<Active> {
+  upload(file: File, setup: Setup, progress: (value: number | null) => void, operation?: string): Promise<Active> {
     return new Promise((resolve, reject) => {
       const call = new XMLHttpRequest();
       call.open("POST", "/api/import");
       call.responseType = "json";
       call.setRequestHeader("X-Contact-Session", access);
       call.setRequestHeader("X-Contact-CSRF", csrf);
+      if (operation) call.setRequestHeader("X-Contact-Operation", operation);
       call.setRequestHeader("Content-Type", "application/octet-stream");
       call.setRequestHeader("X-Contact-Import", encodeURIComponent(JSON.stringify({...setup, filename: file.name})));
       call.upload.onprogress = (event) => {

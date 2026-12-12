@@ -1,6 +1,7 @@
 import {useState} from "react";
 import {api, errorMessage, type Active, type SpreadsheetPreview} from "./api";
 import {ExportSelection, Pager} from "./session_tools";
+import {OperationFeedback, useOperation} from "./operation";
 
 export function Spreadsheets({active, hasDrafts, saved, started, refresh, setWorking}: {
   active: Active | null; hasDrafts: boolean; saved: (active: Active, message: string) => void;
@@ -20,15 +21,16 @@ export function Spreadsheets({active, hasDrafts, saved, started, refresh, setWor
   const blocked = active?.issues.some(issue => issue.blocking) ?? false;
   const canEdit = !hasDrafts && !blocked && !active?.migrationOnly;
   const current = previewEpoch === active?.epoch ? preview : null;
+  const progress = useOperation();
 
-  async function run(label: string, operation: () => Promise<void>) {
+  async function run(label: string, operation: (id?: string) => Promise<void>, tracked = false) {
     setBusy(label);
     setWorking(true);
     setError("");
     setStatus("");
-    try {await operation();}
+    try {await operation(tracked ? progress.start() : undefined);}
     catch (failure) {setError(errorMessage(failure));}
-    finally {setWorking(false); setBusy("");}
+    finally {if (tracked) progress.finish(); setWorking(false); setBusy("");}
   }
 
   function choose(next: File | null) {
@@ -57,10 +59,10 @@ export function Spreadsheets({active, hasDrafts, saved, started, refresh, setWor
           setSelected={setSelected} busy={!!busy} onError={setError}/>}
         <div className="actions">
           <button className="primary" disabled={!!busy || blocked || scope === "selected" && !selected.size}
-            onClick={() => run("Verifying workbook…", async () => {
-              await api.spreadsheetDownload(active, "xlsx", scope === "all" ? null : [...selected]);
+            onClick={() => run("Verifying workbook…", async id => {
+              await api.spreadsheetDownload(active, "xlsx", scope === "all" ? null : [...selected], false, id);
               setStatus("Verified working workbook downloaded.");
-            })}>Download working XLSX</button>
+            }, true)}>Download working XLSX</button>
           <button className="secondary" disabled={!!busy} onClick={() => run("Preparing template…", async () => {
             await api.spreadsheetTemplate(); setStatus("Blank template downloaded.");
           })}>Download blank template</button>
@@ -70,9 +72,9 @@ export function Spreadsheets({active, hasDrafts, saved, started, refresh, setWor
           <p>This is the original property data, including literal formula-like values. Import it as text in every column or view it in a text editor. Opening it directly in a spreadsheet can run formulas.</p>
           <label className="review-choice"><input type="checkbox" checked={raw} onChange={event => setRaw(event.target.checked)}/>
             I will open the CSV as text</label>
-          <button className="secondary" disabled={!!busy || !raw} onClick={() => run("Preparing original CSV…", async () => {
-            await api.spreadsheetDownload(active, "csv", null, raw); setStatus("Raw original CSV downloaded.");
-          })}>Download raw original CSV</button>
+          <button className="secondary" disabled={!!busy || !raw} onClick={() => run("Preparing original CSV…", async id => {
+            await api.spreadsheetDownload(active, "csv", null, raw, id); setStatus("Raw original CSV downloaded.");
+          }, true)}>Download raw original CSV</button>
         </details>
       </>}
       {!active && <button className="secondary" disabled={!!busy} onClick={() => run("Preparing template…", async () => {
@@ -132,7 +134,7 @@ export function Spreadsheets({active, hasDrafts, saved, started, refresh, setWor
         </>}
       </div>}
     </section>
-    {(busy || status) && <p className="notice" role="status">{busy || status}</p>}
+    {busy ? <OperationFeedback operation={progress} fallback={busy}/> : status && <p className="notice" role="status">{status}</p>}
     {error && <p className="notice error" role="alert">{error} {active && <button className="plain"
       onClick={() => void refresh()}>Refresh session</button>}</p>}
   </>;

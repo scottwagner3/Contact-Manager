@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from "react";
-import {api, errorMessage, type Active, type Contact, type Detail, type Draft, type Edit, type Field} from "./api";
+import {api, errorMessage, type Active, type Contact, type Detail, type Draft, type Edit, type Field, type ReviewCursor} from "./api";
 
 const fieldNames: Record<string, string> = {
   FN: "Display name", N: "Structured name", NICKNAME: "Nickname", ORG: "Organization", TITLE: "Job title",
@@ -29,9 +29,11 @@ export {emptyDraft};
 
 function title(name: string) { return fieldNames[name] ?? name; }
 
-export function Editor({session, contact, draft, update, close, onSaved, highlighted}: {
+export function Editor({session, contact, draft, update, close, onSaved, onMembership, highlighted, returnToReview}: {
   session: Active; contact: Contact; draft: Draft; update: (draft: Draft) => void; close: () => void;
   onSaved: (active: Active) => void; highlighted: number[];
+  onMembership: (active: Active, contact: Contact | null, message: string) => void;
+  returnToReview: ReviewCursor | null;
 }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState("");
@@ -86,11 +88,26 @@ export function Editor({session, contact, draft, update, close, onSaved, highlig
     setBusy(true);
     setError("");
     try {
-      const active = await api.save(session.id, detail, draft);
+      const active = await api.save(session.id, detail, draft, returnToReview);
       update(emptyDraft);
       onSaved(active);
     } catch (failure) { setError(errorMessage(failure)); }
     finally { setBusy(false); }
+  }
+
+  async function membership(action: "delete" | "duplicate") {
+    if (!detail || draft.edits.length || blocked || busy || session.migrationOnly) return;
+    const prompt = action === "delete" ? "Delete this working contact? You can undo the deletion. The original backup stays available." :
+      "Copy the saved contact to a new contact? Provider identifiers and source revision metadata will be left out.";
+    if (!window.confirm(prompt)) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api.membership(session, action, undefined, detail);
+      onMembership(result.active, result.contact, action === "delete" ? "Working contact deleted. You can undo this action." :
+        "Contact duplicated with a new internal ID.");
+    } catch (failure) {setError(errorMessage(failure));}
+    finally {setBusy(false);}
   }
 
   return <aside className="editor panel" aria-label="Contact details">
@@ -164,6 +181,10 @@ export function Editor({session, contact, draft, update, close, onSaved, highlig
         <button className="secondary" disabled={busy || !draft.edits.length} onClick={() => {
           if (window.confirm("Discard this contact's draft?")) {update(emptyDraft); setError("");}
         }}>Discard draft</button>
+        {!session.migrationOnly && !blocked && <>
+          <button className="secondary" disabled={busy || !!draft.edits.length} onClick={() => void membership("duplicate")}>Duplicate contact</button>
+          <button className="secondary" disabled={busy || !!draft.edits.length} onClick={() => void membership("delete")}>Delete contact</button>
+        </>}
       </div>
     </>}
   </aside>;

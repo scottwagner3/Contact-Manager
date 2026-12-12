@@ -14,13 +14,16 @@ const fixture = Buffer.from([
   "TEL;VALUE=uri:tel:+13065550151", "EMAIL:avery@EXAMPLE.INVALID", "ADR:;Unit 3;12 Example Way;Regina;SK;S4P 1A1;CA",
   "NOTE:synthetic lookup flag   ", "X-SYNTHETIC:<script>synthetic value</script>", "UID:synthetic-uid",
   "END:VCARD", "BEGIN:VCARD", "VERSION:4.0", "FN:Cedar Synthetic Ltd.", "KIND:org",
-  "ORG:Cedar Synthetic Ltd.;Logistics", "END:VCARD", "",
+  "ORG:Cedar Synthetic Ltd.;Logistics", "EMAIL:dispatch@EXAMPLE.INVALID", "END:VCARD",
+  "BEGIN:VCARD", "VERSION:4.0", "FN:Bramble Synthetic Ltd.", "KIND:org",
+  "ORG:Bramble Synthetic Ltd.", "EMAIL:office@EXAMPLE.INVALID", "END:VCARD", "",
 ].join("\r\n"));
 
 const serverCode = `
 import signal
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import sleep
 from contact_manager.server import FRONTEND, LocalServer
 from contact_manager.storage import Vault
 
@@ -31,6 +34,15 @@ signal.signal(signal.SIGTERM, stop)
 with TemporaryDirectory(prefix="contact-manager-browser-") as directory:
     vault = Vault.initialize(Path(directory) / "vault", confirm_key=lambda _: None)
     with LocalServer(0, FRONTEND, vault) as app:
+        # Keep explicit approvals and skip/reject cases available in this workflow.
+        app.workspace.save_settings({"revision": 0, "changes": {"standard": {"modes": {"R027": "P", "R123": "P"}}}})
+        export = app.workspace.export
+        def paced_export(payload, *, progress):
+            if payload.get("filename") == "cancel-synthetic.vcf":
+                progress("Preparing export for independent verification…")
+                sleep(1.5)
+            return export(payload, progress=progress)
+        app.workspace.export = paced_export
         print(app.launch_url, flush=True)
         try:
             app.serve_forever()
@@ -81,23 +93,35 @@ test("review, reconcile, configure, recover and migrate synthetic contacts in Ch
     await page.getByLabel("Session name").fill("Synthetic workspace");
     await page.getByRole("button", {name: "Review import"}).click();
     await page.getByRole("button", {name: "Import and verify"}).click();
-    await page.getByText("Import finished. The original backup was verified.").waitFor();
+    await page.getByText(/Import finished.*safe corrections saved/).waitFor();
     await page.getByRole("button", {name: "Review findings"}).click();
     await page.getByLabel("Category", {exact: true}).selectOption("Email");
-    const reviewRow = page.getByRole("article").filter({hasText: "R027"});
+    const reviewRow = page.getByRole("article", {name: "Avery North, R027"});
     await reviewRow.getByText("avery@EXAMPLE.INVALID", {exact: true}).waitFor();
     await reviewRow.getByText("avery@example.invalid", {exact: true}).waitFor();
     await reviewRow.getByRole("button", {name: "Approve", exact: true}).click();
     await page.getByText("Changes saved and findings rechecked.").waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Cedar Synthetic Ltd., R027");
     await page.getByLabel("Status", {exact: true}).selectOption("accepted");
     await reviewRow.getByText("accepted", {exact: true}).waitFor();
+    await page.getByLabel("Status", {exact: true}).selectOption("pending");
+    await page.getByRole("article", {name: "Cedar Synthetic Ltd., R027"}).getByRole("button", {name: "Open contact editor"}).click();
+    const editor = page.getByRole("complementary", {name: "Contact details"});
+    await editor.getByLabel("Email", {exact: true}).fill("dispatch@example.invalid");
+    await editor.getByRole("button", {name: "Stage changes"}).click();
+    page.once("dialog", dialog => dialog.accept());
+    await editor.getByRole("button", {name: "Save changes"}).click();
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Bramble Synthetic Ltd., R027");
+    assert.equal(await page.getByLabel("Category", {exact: true}).inputValue(), "Email");
     await page.getByLabel("Category", {exact: true}).selectOption("");
     await page.getByLabel("Status", {exact: true}).selectOption("pending");
     const note = page.getByRole("article").filter({hasText: "R123"});
     await note.getByRole("button", {name: "Skip", exact: true}).click();
+    await page.getByText("Review decision saved.", {exact: true}).waitFor();
     await page.getByLabel("Status", {exact: true}).selectOption("skipped");
     await note.getByText("skipped", {exact: true}).waitFor();
     await note.getByRole("button", {name: "Reject", exact: true}).click();
+    await note.getByText("skipped", {exact: true}).waitFor({state: "hidden"});
     await page.getByLabel("Status", {exact: true}).selectOption("rejected");
     await note.getByText("rejected", {exact: true}).waitFor();
     await page.getByRole("button", {name: "Dashboard"}).click();
@@ -106,11 +130,15 @@ test("review, reconcile, configure, recover and migrate synthetic contacts in Ch
     await page.getByRole("button", {name: "Cedar Synthetic Ltd."}).waitFor();
     await page.getByRole("button", {name: "Avery North"}).waitFor({state: "hidden"});
     await page.getByLabel("Filter", {exact: true}).selectOption("all");
+    await page.getByLabel("Issue category").selectOption("Email");
+    await page.getByLabel("Review status").selectOption("accepted");
+    await page.getByRole("button", {name: "Cedar Synthetic Ltd."}).waitFor({state: "hidden"});
+    await page.getByLabel("Review status").selectOption("");
+    await page.getByLabel("Issue category").selectOption("");
     await page.getByLabel("Search contacts").fill("lookup flag");
     await page.getByRole("button", {name: "Avery North"}).click();
-    const editor = page.getByRole("complementary", {name: "Contact details"});
     await editor.getByLabel("Display name").waitFor();
-    assert.equal(await editor.getByLabel("Phone", {exact: true}).inputValue(), "tel:+13065550151");
+    assert.equal(await editor.getByLabel("Phone", {exact: true}).inputValue(), "tel:+1-306-555-0151");
     await editor.getByText("Original metadata").click();
     assert.match(await editor.getByText("<script>synthetic value</script>", {exact: true}).textContent(), /<script>/);
     await editor.getByLabel("Display name").fill("Avery Synthetic Draft");
@@ -144,6 +172,17 @@ test("review, reconcile, configure, recover and migrate synthetic contacts in Ch
     await page.getByRole("button", {name: "Browse contacts"}).click();
     await page.getByRole("button", {name: "Avery North", exact: true}).click();
     assert.equal(await editor.getByLabel("Display name").inputValue(), "Avery North");
+    await page.getByRole("button", {name: "Add contact", exact: true}).click();
+    await page.getByLabel("New contact display name").fill("Synthetic Extra");
+    await page.getByRole("button", {name: "Create contact", exact: true}).click();
+    await page.getByText("Contact created. Add other fields in the contact editor.").waitFor();
+    await editor.getByRole("heading", {name: "Synthetic Extra"}).waitFor();
+    page.once("dialog", dialog => dialog.accept());
+    await editor.getByRole("button", {name: "Duplicate contact"}).click();
+    await page.getByText("Contact duplicated with a new internal ID.").waitFor();
+    page.once("dialog", dialog => dialog.accept());
+    await editor.getByRole("button", {name: "Delete contact"}).click();
+    await page.getByText("Working contact deleted. You can undo this action.").waitFor();
     await page.getByLabel("Appearance").selectOption("dark");
     await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
     assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
@@ -168,6 +207,18 @@ test("review, reconcile, configure, recover and migrate synthetic contacts in Ch
     await page.getByRole("button", {name: "Import and verify"}).click();
     await page.getByText("Import finished. The original backup was verified.").waitFor();
     await page.getByRole("button", {name: "Duplicates", exact: true}).click();
+    await page.getByRole("button", {name: "Skip pair"}).click();
+    await page.getByText("Pair skipped for this session.").waitFor();
+    await page.getByLabel("Duplicate status").selectOption("skipped");
+    await page.getByRole("button", {name: "Return to pending"}).click();
+    await page.getByText("Pair returned to pending.").waitFor();
+    await page.getByLabel("Duplicate status").selectOption("pending");
+    await page.getByRole("button", {name: "Reject pair"}).click();
+    await page.getByText("Pair rejected for this session.").waitFor();
+    await page.getByLabel("Duplicate status").selectOption("rejected");
+    await page.getByRole("button", {name: "Return to pending"}).click();
+    await page.getByRole("button", {name: "Return to pending"}).waitFor({state: "hidden"});
+    await page.getByLabel("Duplicate status").selectOption("pending");
     await page.getByRole("button", {name: "Preview merge"}).click();
     const approveMerge = page.getByRole("button", {name: "Approve merge"});
     await approveMerge.waitFor();
@@ -194,6 +245,12 @@ test("review, reconcile, configure, recover and migrate synthetic contacts in Ch
     await page.getByRole("checkbox", {name: "Avery North"}).check();
     await page.getByRole("button", {name: "Preview compatibility"}).click();
     await page.getByRole("checkbox", {name: "I reviewed the destination compatibility warnings"}).check();
+    await page.getByLabel("Export filename").fill("cancel-synthetic.vcf");
+    await page.getByRole("button", {name: "Verify and download"}).click();
+    await page.getByText("Preparing export for independent verification…").waitFor();
+    await page.getByRole("button", {name: "Cancel operation"}).click();
+    await page.getByRole("alert").filter({hasText: "Operation cancelled. No output was delivered."}).waitFor();
+    await page.getByLabel("Export filename").fill("verified-synthetic.vcf");
     const selectedDownload = page.waitForEvent("download");
     await page.getByRole("button", {name: "Verify and download"}).click();
     const one = await readFile(await (await selectedDownload).path(), "utf8");

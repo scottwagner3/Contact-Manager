@@ -1,6 +1,6 @@
 # Initial-release requirements coverage
 
-Milestone 8A reviewed the implementation at the Milestone 7 merge `91f8755` and the targeted hardening in this PR. The register covers all 309 baseline IDs and applies the initial-release overlay. Rule verification refers to the implemented finding or preservation behavior and its approval safeguards. Automatic application remains an explicit workflow gap under F064. The checklist identifies work that requires the packaged application, real provider products or manual platform testing. [Initial-release scope](INITIAL_RELEASE_SCOPE.md) · [Release-readiness checklist](RELEASE_READINESS.md)
+Milestone 8A reviewed the implementation at the Milestone 7 merge `91f8755`. Milestone 8A.2 updates the register from the Milestone 8A merge `9abf34d` for the priority workflow changes tested in this batch. The register covers all 309 baseline IDs and applies the initial-release overlay. Rule verification refers to the implemented finding or preservation behavior and its approval safeguards. The checklist identifies work that requires the packaged application, real provider products or manual platform testing. [Initial-release scope](INITIAL_RELEASE_SCOPE.md) · [Release-readiness checklist](RELEASE_READINESS.md)
 
 | Classification | Meaning |
 | --- | --- |
@@ -10,7 +10,7 @@ Milestone 8A reviewed the implementation at the Milestone 7 merge `91f8755` and 
 | Deferred | The initial-release overlay or the baseline roadmap places this behavior outside the initial release. |
 | Manual | The implementation or local surrogate exists. An external product, installed platform, or hands-on check is needed to establish the required outcome. |
 
-Coverage totals 184 verified, 86 partial, 15 manual, 19 deferred, 5 missing.
+Coverage totals 190 verified, 81 partial, 15 manual, 19 deferred and 4 missing.
 
 ## Functional requirements
 
@@ -58,7 +58,7 @@ Evidence includes [storage and recovery](tests/test_storage.py), [working transa
 | F038 | Do not include proposed corrections in workbook | Verified | Workbook exports source working values and reasons. Proposed correction values are not written into cells. |
 | F039 | Store phones, postal codes and similar identifiers as text | Verified | XLSX and Outlook CSV tests preserve phone and postal text, leading zeros and international characters within the export file. |
 | F040 | Cleared cells remove corresponding fields upon consolidated import approval | Verified | Reconciliation previews cleared fields and requires consolidated approval before writing. |
-| F041 | Deleted contact rows remove corresponding contacts upon consolidated approval; only within original workbook scope | Verified | Selected-workbook deletion tests constrain deletions to the exact export scope with merge dependency protections. |
+| F041 | Deleted contact rows remove corresponding contacts upon consolidated approval; only within original workbook scope | Verified | Selected-workbook deletions stay inside the exact export scope. Preview and the write transaction check retained provider references across the active session. Tests cover an Apple group outside workbook scope, atomic rejection, undo and merge dependencies. |
 | F042 | Support adding rows and validate new contacts | Verified | Workbook tests verify new-contact IDs, template import, data validation and undo. |
 | F043 | Duplicate IDs: flag and ask merge, update or create new | Partial | Duplicate IDs are rejected with correction instructions. The baseline merge/update/create chooser is absent. |
 | F044 | Modified or missing existing IDs: attempt match and request confirmation; genuinely new rows supported | Partial | Missing IDs can recover only from the original signed proof. The app rejects unknown or changed IDs. |
@@ -81,14 +81,14 @@ Evidence includes [storage and recovery](tests/test_storage.py), [working transa
 | F061 | Enable all cleanup categories by default; allow disabling | Verified | Registered cleanup categories are available by default and can disable optional rules. Migration and mandatory integrity gates remain separate. |
 | F062 | Recommended defaults with individually configurable advanced rules | Verified | Standard rule modes and per-rule configuration are validated without bypassing safety floors. |
 | F063 | Automatically scan after setup and verified backup | Verified | Workspace analyzes after a verified backup and bypasses optional work in migration-only sessions. |
-| F064 | Apply automatic corrections, log and offer undo | Partial | Safe automatic-mode findings can be selected for approval and are reversible. The app does not apply them automatically. |
+| F064 | Apply automatic corrections, log and offer undo | Verified | Verified cleanup and combined imports apply one pass of high-confidence, non-conflicting automatic-mode corrections. A separate review action can run another pass. The encrypted changeset records decisions and values, and undo restores the batch. Tests cover conflicting suggestions, approval floors, skipped evidence, rollback and migration bypass. |
 | F065 | Initial findings dashboard grouped by category | Verified | The review dashboard counts and groups cleanup findings by category. |
 | F066 | Switch review by contact or category | Verified | Review supports category and contact filters, with browser and API coverage. |
 | F067 | Side-by-side original and recommendation with explanation | Verified | Review cards show original and proposed values, explanations and blocking dependencies. |
 | F068 | Show all related corrections together, individual and contact-level approval | Partial | Individual and eligible bulk choices use one finding per contact. No all-related or all-contact approval workflow. |
 | F069 | Expand full contact record during review | Verified | The review flow opens the selected record in the structured editor with highlighted evidence. |
 | F070 | Bulk accept/reject by selected contacts, rule or category; show count and conflicts | Partial | Bulk decisions use eligible findings explicitly selected from filters. Whole filtered-result selection and incompatible compositions are restricted. |
-| F071 | Advance automatically to next unresolved recommendation | Missing | A dedicated navigation step to the next unresolved recommendation has not been implemented. |
+| F071 | Advance automatically to next unresolved recommendation | Verified | A decision, or saving an edit initiated from review, advances keyboard focus to the next pending recommendation under the same contact, category and rule filters. Tests cover a page boundary and browser focus after approval and correction. |
 | F072 | Manual review highlights affected fields, explains issue, editable form | Verified | The review-to-editor flow highlights affected fields and requires staged validation before saving. |
 | F073 | Skipped items remain pending and filterable | Verified | Session decisions persist and skipped issues remain unresolved and filterable. |
 | F074 | High/Medium/Low confidence with evidence-based explanation | Verified | Review rows carry confidence and evidence-based reasoning. Browser exercises the side-by-side comparison. |
@@ -96,11 +96,11 @@ Evidence includes [storage and recovery](tests/test_storage.py), [working transa
 | F076 | Structured editor with expandable categories and add-field support | Verified | Editor sections accept supported field additions and enforce typed parts and metadata limits. |
 | F077 | Common columns initially, customizable visibility | Verified | Contact columns are configurable and encrypted display choices persist across sessions. |
 | F078 | Search all supported fields including notes, address, email, phone and organization | Partial | Search covers editable and related fields. Arbitrary unsupported properties, binary data and all labels are outside general search. |
-| F079 | Filters for contact type, issue category, review status, missing information | Partial | Contact list has personal/business and missing-information filters. Rule, category and status use the separate review queue. |
-| F080 | Add, edit, delete and duplicate contacts | Partial | Manual edits, pair merges and workbook add/delete exist. Dedicated create/delete/duplicate contact actions are absent. |
+| F079 | Filters for contact type, issue category, review status, missing information | Verified | Contact browsing combines type and missing-information filters with issue category and review status from current cleanup findings and saved approvals. Browser and API tests exercise the combined filters. |
+| F080 | Add, edit, delete and duplicate contacts | Verified | The contact list creates named working records and the editor supports edits, copies and confirmed deletion. Tests cover stable IDs, metadata and attachment preservation, linked provider references, merge dependencies and undo. Group and ambiguous linked copies are blocked. |
 | F081 | Side-by-side duplicate review with live merge preview | Verified | Retained pairwise live review, field conflicts and preservation are covered. Multi-contact groups are deferred. |
 | F082 | Excel available at any cleanup stage | Verified | Excel is available throughout an eligible cleanup session, with quarantine and migration safety gates. |
-| F083 | Live counts of contacts, automatic changes, accepted, declined and unresolved | Partial | Contact and review-decision counts are live. A separate tally of auto-applied changes is absent because decisions are explicit. |
+| F083 | Live counts of contacts, automatic changes, accepted, declined and unresolved | Verified | The dashboard separates automatic corrections, manual approvals, rejects, skips and pending findings. Counts update after transactions and undo. The browser workflow exercises import and review summaries. |
 | F084 | Searchable/filterable before-after history with undo | Verified | History supports search, action/contact filters, details and sequential undo, with role and dependency tests. |
 | F085 | Guided export with validation, summary, format and instructions | Verified | Guided export includes format, compatibility preview, required approvals, verified digest and import instructions. |
 | F086 | Light, dark and system themes | Verified | Browser verifies system, light/dark controls and persisted settings paths. |
@@ -251,7 +251,7 @@ Evidence includes [names](tests/test_name_rules.py), [phone, email and postal fi
 | R102 | Personal and business contact overlap | Verified | Duplicate tests preserve overlapping personal and organization contacts as separate records. |
 | R103 | Multiple potential duplicates | Verified | Retained direct pair flow is previewed and recomputed, and transitive chains are blocked. Group merging is deferred. |
 | R104 | Conflicting custom fields or labels | Verified | Merge tests expose conflicts and preserve compatible custom, grouped and labeled data. |
-| R105 | Previously declined duplicate recommendation | Partial | Planner supports input-bound decline fingerprints. No persistent duplicate-pair rejection action in the workspace. |
+| R105 | Previously declined duplicate recommendation | Verified | An encrypted, session-specific decision suppresses rejected or skipped pairs from pending review while their merge evidence matches. Separate filters show those pairs and can return them to pending. Tests verify reopening, stale evidence, undo and protected originals. |
 | R106 | Website stored in notes | Partial | Explicit HTTP(S) website note labels can propose extraction with original retention. General notes parsing is unsupported. |
 | R107 | Website stored in email field | Partial | Clearly supported URLs can move out of email fields. Grouped or conflicting metadata stays unchanged. |
 | R108 | Missing website protocol | Verified | Field tests preserve scheme-less websites. |
@@ -289,7 +289,7 @@ Evidence includes [names](tests/test_name_rules.py), [phone, email and postal fi
 | R140 | Malformed vCard record | Verified | Malformed input quarantine, exact recovery and export blocking are verified. Repair is deferred. |
 | R141 | Missing vCard version | Verified | Missing-version quarantine and exact recovery are verified. Version guessing is deferred. |
 | R142 | Mixed vCard versions | Verified | Mixed versions are flagged and retained or explicitly projected to supported output. Repair is deferred. |
-| R143 | Duplicate contact identifiers | Partial | Duplicate provider UIDs are reported or blocked where unsafe. Reference-safe UID replacement is not implemented. |
+| R143 | Duplicate contact identifiers | Partial | Duplicate provider UIDs are reported or blocked where unsafe. Known local links protect deletion and copying, including Apple group membership. Reference-safe UID replacement still requires more evidence, including links outside the vault. |
 | R144 | Missing contact identifiers | Verified | Stable internal IDs are independent of provider UIDs and live through edits, merge undo and reopen. |
 | R145 | Missing required display name | Partial | Inspectable contacts can propose or export a corroborated display name. Malformed missing-required records stay quarantined. |
 | R146 | Corrupted contact photo | Partial | Known corrupt image headers produce photo-only review. Coverage is limited to recognized formats and damage cases. |
@@ -325,7 +325,7 @@ Evidence includes [loopback security](tests/test_server.py), [storage and recove
 | A14 | Exclude personal data from diagnostic logs | Verified | Local request logs are suppressed and UI errors are value-free. User-controlled downloads, terminal recovery codes, process memory and OS diagnostics remain sensitive. |
 | A15 | Validate file types, sizes and structures; never execute input. Bound parser resource use, archive decompression, photo decoding and spreadsheet sizes; avoid fetching external references | Partial | Request, VCF, ZIP/XML and formula bounds are enforced and tested. Heavy parsing is in-process. Worst-case input and provider behavior still require validation. |
 | A16 | Support large databases with configurable safety limits and performance tests | Partial | 500, 5,000 and 50,000 synthetic VCF contacts were measured. Limits are fixed, full XLSX is capped and performance is not characterized for lower-spec installed systems. |
-| A17 | Background processing within app with progress, cancellation and safe recovery | Partial | Upload progress and transactional recovery exist. Backend scans and verification are synchronous with no cancellation or background job queue. |
+| A17 | Background processing within app with progress, cancellation and safe recovery | Partial | Authenticated progress and cooperative cancellation cover import analysis, session opening, a safe-correction pass and verified exports. Cancellation preserves committed originals and blocks delivery before publication. CPU-bound phases still hold the workspace lock, and installed interruption and responsiveness checks remain. |
 | A18 | Interchangeable lookup adapters with explicit consent and cost limits | Deferred | External lookup adapters, budgets and consent are deferred. |
 | A19 | Secure external credentials; never expose in browser code or logs. Commercial shared secrets cannot be safely embedded in distributed apps | Deferred | There are no external service credentials in the offline application. Release signing credentials will need a separate operator-controlled workflow. |
 | A20 | Collect predefined non-identifying analytics events, disclose and offer opt-out; no contact data, filenames, free text, persistent device IDs or identifiable metadata. Validate legal consent obligations before commercial rollout; do not promise anonymity without verifying network/provider handling | Deferred | Analytics and telemetry are deferred and absent. |

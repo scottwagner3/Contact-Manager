@@ -1,9 +1,11 @@
 import {useEffect, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
 import {api, errorMessage, formatDate, readPref, type Active, type Contact, type Display, type Draft,
-  type Home, type List, type Overrides, type ProviderCatalog, type ReviewRow, type SettingsChange, type Setup} from "./api";
+  type Home, type List, type Overrides, type ProviderCatalog, type ReviewCursor, type ReviewFilters,
+  type ReviewRow, type SettingsChange, type Setup} from "./api";
 import {Editor, emptyDraft} from "./editor";
 import {Review, ReviewStats} from "./review";
+import {OperationFeedback, useOperation} from "./operation";
 import {Duplicates, History} from "./session_tools";
 import {ExportContacts, Guide, SourceDetails} from "./migration";
 import {Spreadsheets} from "./spreadsheet";
@@ -53,10 +55,14 @@ function App() {
   const [selected, setSelected] = useState<Contact | null>(null);
   const [reviewContact, setReviewContact] = useState("");
   const [reviewCategory, setReviewCategory] = useState("");
+  const [returnToReview, setReturnToReview] = useState<ReviewCursor | null>(null);
+  const [reviewResume, setReviewResume] = useState<{filters: ReviewFilters; next: Active["nextFinding"]} | null>(null);
   const [historyContact, setHistoryContact] = useState("");
   const [highlighted, setHighlighted] = useState<number[]>([]);
   const [notice, setNotice] = useState("");
   const [importing, setImporting] = useState(false);
+  const opening = useOperation();
+  const [openingSession, setOpeningSession] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
   const currentSession = useRef<string | undefined>(undefined);
   const active = home?.active ?? null;
@@ -102,6 +108,7 @@ function App() {
     if (page === "settings" && next !== page && settingsDirty && !window.confirm("Leave settings and discard unsaved profile changes?")) return;
     setNotice("");
     setError("");
+    if (next !== "contacts") setReturnToReview(null);
     setPage(next);
   }
 
@@ -111,7 +118,10 @@ function App() {
       recentSession: imported.id,
       sessions: [imported, ...previous.sessions.filter(saved => saved.id !== imported.id)],
     }) : previous);
-    setNotice("Import finished. The original backup was verified.");
+    const automatic = imported.review.automatic;
+    setNotice(automatic ? `Import finished. The original backup was verified. ${automatic} safe corrections saved. You can undo the batch.` :
+      "Import finished. The original backup was verified.");
+    if (imported.automaticError) setError(imported.automaticError);
     setPage("dashboard");
   }
 
@@ -134,13 +144,15 @@ function App() {
   function openReview(category = "", contact = "") {
     setReviewCategory(category);
     setReviewContact(contact);
+    setReviewResume(null);
     navigate("review");
   }
 
-  function editFinding(row: ReviewRow) {
+  function editFinding(row: ReviewRow, filters: ReviewFilters) {
     setSelected({id: row.contact, name: row.contactName, organization: "", email: "", phone: "", kind: ""});
     setHighlighted([...row.fields.map(field => field.index),
       ...row.changes.flatMap(change => change.field.index === null ? [] : [change.field.index])]);
+    setReturnToReview({finding: row.id.split(":")[0], filters});
     navigate("contacts");
   }
 
@@ -271,29 +283,35 @@ function App() {
         </div>
         {error && <p className="notice error" role="alert">{error}</p>}
         {notice && <p className="notice success" role="status">{notice}</p>}
+        {openingSession && <OperationFeedback operation={opening} fallback="Opening verified session…"/>}
         {page === "dashboard" && <Dashboard home={home} busy={busy} draftCount={draftCount} onImport={() => navigate("import")}
           browse={() => navigate("contacts")} review={openReview} undo={undo} close={closeSession} download={() => active && run(async () => {
             await api.backup(active);
             setNotice("Verified original backup downloaded.");
           })} open={identifier => run(async () => {
-            const opened = await api.open(identifier);
-            setHome(previous => previous ? {...previous, active: opened, recentSession: opened.id} : previous);
-            setNotice("Saved session reopened from its verified backup.");
+            setOpeningSession(true);
+            setImporting(true);
+            try {
+              const opened = await api.open(identifier, opening.start());
+              setHome(previous => previous ? {...previous, active: opened, recentSession: opened.id} : previous);
+              setNotice("Saved session reopened from its verified backup.");
+            } finally {opening.finish(); setOpeningSession(false); setImporting(false);}
           })} />}
         {page === "review" && active && !active.migrationOnly && <Review key={active.id} active={active}
-          initialCategory={reviewCategory} initialContact={reviewContact} saved={saved} edit={editFinding}
-          refresh={refresh} undo={undo}/>}
+          filters={reviewResume?.filters ?? {category: reviewCategory, contact: reviewContact, rule: ""}}
+          initialNext={reviewResume?.next} saved={saved} edit={editFinding}
+          refresh={refresh} undo={undo} hasDrafts={!!draftCount} setWorking={setImporting}/>}
         {page === "duplicates" && active && !active.migrationOnly && <Duplicates key={active.id} active={active}
           hasDrafts={ids => ids.some(id => !!drafts[id]?.edits.length)} refresh={refresh}
           saved={(updated, ids) => {
             removeDrafts(ids);
             setSelected(null);
             saved(updated, "Contacts merged. Duplicate candidates were recomputed.");
-          }}/>}
+          }} decided={(updated, message) => saved(updated, message)}/>}
         {page === "history" && active && <History key={active.id + ":" + historyContact} active={active}
           contact={historyContact} busy={busy} undo={undo} restore={() => restore()} dateFormat={home.settings.display.dateFormat}/>}
         {page === "export" && active && <ExportContacts key={active.id} active={active} catalog={home.providerCatalog}
-          refresh={refresh} manageStorage={() => navigate("storage")}/>}
+          refresh={refresh} manageStorage={() => navigate("storage")} setWorking={setImporting}/>}
         {page === "spreadsheet" && <Spreadsheets key={active?.id ?? "template"} active={active} hasDrafts={!!draftCount}
           saved={(updated, message) => {setSelected(null); saved(updated, message);}} started={refreshAfterImport}
           refresh={refresh} setWorking={setImporting}/>}
@@ -303,14 +321,27 @@ function App() {
           retention={days => persistSettings({retentionDays: days})}/>}
         {page === "contacts" && active && <Contacts key={active.id} active={active} selected={selected}
           display={home.settings.display} saveDisplay={display => run(() => persistSettings({display}))} settingsBusy={busy}
-          select={contact => {setSelected(contact); setHighlighted([]);}}
+          select={contact => {setSelected(contact); setHighlighted([]); setReturnToReview(null);}} returnToReview={returnToReview}
           highlighted={highlighted} reviewContact={id => openReview("", id)} historyContact={openHistory} restoreContact={restore}
-          onSaved={updated => saved(updated, "Contact saved and findings rechecked.")}
+          onSaved={updated => {
+            saved(updated, "Contact saved and findings rechecked.");
+            if (returnToReview) {
+              setReviewResume({filters: returnToReview.filters, next: updated.nextFinding});
+              setReturnToReview(null);
+              setPage("review");
+            }
+          }}
+          onMembership={(updated, result, message) => {
+            setSelected(result);
+            setHighlighted([]);
+            setReturnToReview(null);
+            saved(updated, message);
+          }}
           draft={selected ? drafts[selected.id] ?? emptyDraft : emptyDraft}
           flags={drafts} update={selected ? (draft) => {
             if (currentSession.current === active.id) setDrafts(previous => ({...previous, [selected.id]: draft}));
           } : () => {}} />}
-        {page === "import" && !active && <Importer catalog={home.providerCatalog} onImported={refreshAfterImport} setImporting={setImporting} />}
+        {page === "import" && !active && <Importer catalog={home.providerCatalog} onImported={refreshAfterImport} setImporting={setImporting} refresh={refresh} />}
       </div>
     </main>
   </div>;
@@ -381,8 +412,9 @@ function Dashboard({home, busy, draftCount, onImport, browse, review, undo, clos
   </>;
 }
 
-function Importer({catalog, onImported, setImporting}: {
+function Importer({catalog, onImported, setImporting, refresh}: {
   catalog: ProviderCatalog; onImported: (active: Active) => Promise<void>; setImporting: (value: boolean) => void;
+  refresh: () => Promise<void>;
 }) {
   const [step, setStep] = useState(1);
   const [setup, setSetup] = useState<Setup>({name: "", source: "generic", destination: "generic", intent: "cleanup"});
@@ -390,6 +422,7 @@ function Importer({catalog, onImported, setImporting}: {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(0);
+  const operation = useOperation();
   const status = progress === null ? "Verifying the encrypted original and inspecting contacts…" : `Uploading file · ${progress}%`;
 
   async function submit() {
@@ -397,9 +430,9 @@ function Importer({catalog, onImported, setImporting}: {
     setBusy(true);
     setImporting(true);
     setError("");
-    try {await onImported(await api.upload(file, {...setup, name: setup.name.trim()}, setProgress));}
-    catch (failure) {setError(errorMessage(failure));}
-    finally {setBusy(false); setImporting(false);}
+    try {await onImported(await api.upload(file, {...setup, name: setup.name.trim()}, setProgress, operation.start()));}
+    catch (failure) {setError(errorMessage(failure)); await refresh();}
+    finally {operation.finish(); setBusy(false); setImporting(false);}
   }
 
   return <section className="panel import-panel">
@@ -448,9 +481,10 @@ function Importer({catalog, onImported, setImporting}: {
           <div><dt>Intended destination</dt><dd>{catalog.providers[setup.destination].name}</dd></div>
         </dl>
         <p className="muted">The vault verifies an encrypted copy before opening the contact list.</p>
+        {setup.intent !== "migration" && <p className="muted">Eligible safe corrections run after verification. Undo reverses them as one batch.</p>}
       </>}
       {error && <p className="notice error" role="alert">{error}</p>}
-      {busy && <div className="import-progress" role="status"><p>{status}</p>
+      {busy && <div className="import-progress"><OperationFeedback operation={operation} fallback={status}/>
         <progress aria-label="Import progress" max={100} value={progress ?? undefined}/></div>}
       <div className="actions">
         <button className="secondary" disabled={busy} onClick={() => {setError(""); setStep(step - 1);}}>Back</button>
@@ -461,22 +495,31 @@ function Importer({catalog, onImported, setImporting}: {
   </section>;
 }
 
-function Contacts({active, selected, select, draft, flags, update, onSaved, highlighted, reviewContact, historyContact, restoreContact,
-  display, saveDisplay, settingsBusy}: {
+function Contacts({active, selected, select, draft, flags, update, onSaved, onMembership, highlighted, reviewContact, historyContact, restoreContact,
+  display, saveDisplay, settingsBusy, returnToReview}: {
   active: Active; selected: Contact | null; select: (value: Contact | null) => void;
   draft: Draft; flags: Record<string, Draft>; update: (draft: Draft) => void;
   onSaved: (session: Active) => void; highlighted: number[]; reviewContact: (id: string) => void;
+  onMembership: (session: Active, result: Contact | null, message: string) => void;
+  returnToReview: ReviewCursor | null;
   historyContact: (id: string) => void; restoreContact: (id: string) => void;
   display: Display; saveDisplay: (changes: Partial<Display>) => Promise<void>; settingsBusy: boolean;
 }) {
   const {sort, columns} = display;
   const [filter, setFilter] = useState("all");
+  const [issueCategory, setIssueCategory] = useState("");
+  const [issueStatus, setIssueStatus] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [list, setList] = useState<List | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [membershipBusy, setMembershipBusy] = useState(false);
+  const [membershipError, setMembershipError] = useState("");
+  const canEdit = !active.migrationOnly && !active.issues.some(issue => issue.blocking);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -484,18 +527,31 @@ function Contacts({active, selected, select, draft, flags, update, onSaved, high
     setError("");
     const timer = window.setTimeout(() => {
       const [field, direction] = sort.split(":");
-      api.contacts({session: active.id, search, sort: field, direction, filter, page: String(page)}, controller.signal)
+      api.contacts({session: active.id, search, sort: field, direction, filter, issueCategory, issueStatus,
+        page: String(page)}, controller.signal)
         .then(value => {setList(value); setLoading(false);})
         .catch(failure => {
           if (!controller.signal.aborted) {setError(errorMessage(failure)); setLoading(false);}
         });
     }, search ? 160 : 0);
     return () => {window.clearTimeout(timer); controller.abort();};
-  }, [active.id, active.epoch, sort, filter, search, page, attempt]);
+  }, [active.id, active.epoch, sort, filter, issueCategory, issueStatus, search, page, attempt]);
 
   function toggleColumn(name: string) {
     const next = columns.includes(name) ? columns.filter(col => col !== name) : [...columns, name];
     void saveDisplay({columns: next});
+  }
+
+  async function create() {
+    setMembershipBusy(true);
+    setMembershipError("");
+    try {
+      const result = await api.membership(active, "create", newName.trim());
+      setCreating(false);
+      setNewName("");
+      onMembership(result.active, result.contact, "Contact created. Add other fields in the contact editor.");
+    } catch (failure) {setMembershipError(errorMessage(failure));}
+    finally {setMembershipBusy(false);}
   }
 
   return <div className={selected ? "contacts-layout with-editor" : "contacts-layout"}>
@@ -515,14 +571,35 @@ function Contacts({active, selected, select, draft, flags, update, onSaved, high
           <option value="organization:desc">Organization descending</option><option value="email:desc">Email descending</option>
         </select></label>
       </div>
+      {canEdit && <div className="actions">
+        <label className="field">Issue category<select value={issueCategory}
+          onChange={event => {setIssueCategory(event.target.value); setPage(1);}}>
+          <option value="">Any issue category</option>
+          {[...new Set([...active.issueCategories, ...(issueCategory ? [issueCategory] : [])])].map(category =>
+            <option key={category}>{category}</option>)}
+        </select></label>
+        <label className="field">Review status<select value={issueStatus}
+          onChange={event => {setIssueStatus(event.target.value); setPage(1);}}>
+          <option value="">Any review status</option><option value="pending">Pending</option>
+          <option value="skipped">Skipped</option><option value="accepted">Accepted</option><option value="rejected">Rejected</option>
+        </select></label>
+      </div>}
       <div className="list-status">
         <p role="status">{loading ? "Loading contacts…" : error ? "Contacts unavailable" : `${list?.total ?? 0} contacts`}</p>
+        {canEdit && !creating && <button className="primary" onClick={() => setCreating(true)}>Add contact</button>}
         <details className="columns"><summary>Columns</summary>
           {["email", "phone", "organization"].map(name => <label key={name}>
             <input type="checkbox" checked={columns.includes(name)} disabled={settingsBusy} onChange={() => toggleColumn(name)}/> {name}
           </label>)}
         </details>
       </div>
+      {creating && <form className="actions" onSubmit={event => {event.preventDefault(); if (!membershipBusy) void create();}}>
+        <label className="field">New contact display name<input value={newName} maxLength={200}
+          onChange={event => setNewName(event.target.value)} disabled={membershipBusy} required/></label>
+        <button className="primary" disabled={!newName.trim() || membershipBusy}>Create contact</button>
+        <button type="button" className="plain" disabled={membershipBusy} onClick={() => {setCreating(false); setMembershipError("");}}>Cancel</button>
+      </form>}
+      {membershipError && <p className="notice error" role="alert">{membershipError}</p>}
       {error ? <p className="notice error" role="alert">{error} <button className="plain" onClick={() => setAttempt(value => value + 1)}>Retry</button></p> :
         list && list.contacts.length ? <>
           <div className="table-scroll" role="region" aria-label="Contacts table" tabIndex={0}>
@@ -546,7 +623,9 @@ function Contacts({active, selected, select, draft, flags, update, onSaved, high
           </div>}
         </> : !loading && <div className="empty"><h2>{active.contacts ? "No contacts match" : "No contacts available"}</h2>
           <p>{active.contacts ? "Try another search or filter." : "The verified original is available on the dashboard."}</p>
-          {!!active.contacts && <button className="secondary" onClick={() => {setSearch(""); setFilter("all"); setPage(1);}}>Clear filters</button>}
+          {!!active.contacts && <button className="secondary" onClick={() => {
+            setSearch(""); setFilter("all"); setIssueCategory(""); setIssueStatus(""); setPage(1);
+          }}>Clear filters</button>}
         </div>}
     </section>
     {selected && <div className="contact-drawer">
@@ -558,7 +637,9 @@ function Contacts({active, selected, select, draft, flags, update, onSaved, high
         <button className="secondary" onClick={() => historyContact(selected.id)}>Contact history</button>
       </div>
       <Editor key={selected.id} session={active} contact={list?.contacts.find(row => row.id === selected.id) ?? selected}
-        draft={draft} update={update} close={() => select(null)} onSaved={onSaved} highlighted={highlighted}/>
+        draft={draft} update={update} close={() => select(null)} onSaved={onSaved} highlighted={highlighted}
+        returnToReview={returnToReview}
+        onMembership={(updated, result, message) => {setPage(1); onMembership(updated, result, message);}}/>
     </div>}
   </div>;
 }
