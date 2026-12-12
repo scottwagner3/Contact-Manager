@@ -54,6 +54,8 @@ Use `--recovery` with a saved code when the operating system credential is unava
 
 ## Run the graphical workspace
 
+For an installable Windows or macOS development build, see [Installation and graphical recovery](INSTALLATION.md).
+
 Use Python 3.12 and Node.js 24. Build the frontend, then start the loopback server with an existing vault. Use the CLI vault setup instructions above if you need to create one.
 
 ```sh

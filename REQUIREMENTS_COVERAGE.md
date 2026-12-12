@@ -10,7 +10,7 @@ Milestone 8A reviewed the implementation at the Milestone 7 merge `91f8755`. Mil
 | Deferred | The initial-release overlay or the baseline roadmap places this behavior outside the initial release. |
 | Manual | The implementation or local surrogate exists. An external product, installed platform, or hands-on check is needed to establish the required outcome. |
 
-Coverage totals 190 verified, 81 partial, 15 manual, 19 deferred and 4 missing.
+Coverage totals 190 verified, 83 partial, 15 manual, 19 deferred and 2 missing.
 
 ## Functional requirements
 
@@ -329,11 +329,11 @@ Evidence includes [loopback security](tests/test_server.py), [storage and recove
 | A18 | Interchangeable lookup adapters with explicit consent and cost limits | Deferred | External lookup adapters, budgets and consent are deferred. |
 | A19 | Secure external credentials; never expose in browser code or logs. Commercial shared secrets cannot be safely embedded in distributed apps | Deferred | There are no external service credentials in the offline application. Release signing credentials will need a separate operator-controlled workflow. |
 | A20 | Collect predefined non-identifying analytics events, disclose and offer opt-out; no contact data, filenames, free text, persistent device IDs or identifiable metadata. Validate legal consent obligations before commercial rollout; do not promise anonymity without verifying network/provider handling | Deferred | Analytics and telemetry are deferred and absent. |
-| A21 | Verified signed release packages, user-approved installation | Missing | Signed packages, notarization and user-approved installation are later build gates. Prerequisites are documented for 8B. |
-| A22 | Standalone Windows and macOS installers bundling runtime and dependencies | Missing | Standalone platform installers do not exist. This audit ran the development/CI application. |
-| A23 | Commercial-compatible licences, inventory including transitive dependencies | Manual | Source and wheel license inventory exists. Verify attribution, build-time dependency exclusions and a platform-specific SBOM against actual packages before redistribution. |
+| A21 | Verified signed release packages, user-approved installation | Partial | Development installers have verified hashes and native macOS application binaries are ad-hoc signed. Trusted Windows Authenticode and macOS Developer ID and notarization remain release gates. |
+| A22 | Standalone Windows and macOS installers bundling runtime and dependencies | Partial | Development installers bundle CPython, the verified native storage build and compiled frontend for Windows x64, Intel macOS and Apple Silicon. Native install and smoke outcomes are tracked in packaging CI. Interactive clean-device acceptance remains manual. |
+| A23 | Commercial-compatible licences, inventory including transitive dependencies | Manual | The development packaging workflow emits a per-platform SBOM, runtime notices and a hashed bundle file inventory. Final attribution and production redistribution review remain manual. |
 | A24 | Private GitHub repository, versioned releases | Partial | Version history and review PRs exist. The repository is temporarily public by owner direction, and there is no signed distribution release. |
-| A25 | Separate development, testing and production builds | Partial | Development and CI test paths exist. Release packaging and a separately verified production build are outstanding. |
+| A25 | Separate development, testing and production builds | Partial | CI builds clearly labeled development installers for synthetic tests. A signed, separately verified production distribution remains outstanding. |
 | A26 | Synthetic test data by default; real data only explicitly authorized local testing, never commit contacts | Verified | The automated suite and benchmarks use synthetic fixtures exclusively, and contact file patterns are ignored by Git. |
 | A27 | Core independent of future licensing/entitlement module | Verified | Core code has no licensing or entitlement dependency. |
 | A28 | Future public website favors browser-local processing where practical; Python backend may need adaptation | Deferred | Future public website and browser-local processing are outside the initial desktop release. |
