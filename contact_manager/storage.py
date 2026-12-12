@@ -116,6 +116,24 @@ def _session_id(value: str) -> str:
         raise StorageError("Invalid session or contact identifier.") from None
 
 
+def process_lock(path: Path, message: str):
+    """Hold an OS-released file lock without writing any contents."""
+    locked = os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR, 0o600), "r+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(locked.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(locked.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        locked.close()
+        raise StorageError(message) from None
+    return locked
+
+
 PROVIDERS = frozenset(providers.PROVIDERS)
 
 
@@ -242,21 +260,8 @@ class Vault:
     def acquire_workspace(self):
         """Hold a process lock for the local server. OS closure releases it after interruption."""
         self._private()
-        descriptor = os.open(self.directory / ".workspace.lock", os.O_CREAT | os.O_RDWR, 0o600)
-        locked = os.fdopen(descriptor, "r+b")
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(locked.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(locked.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            locked.close()
-            raise StorageError("Another Contact Manager workspace has this vault open, or its lock is unavailable.") from None
-        return locked
+        return process_lock(self.directory / ".workspace.lock",
+                            "Another Contact Manager workspace has this vault open, or its lock is unavailable.")
 
     def _read_archive(self, path: Path) -> tuple[str, str, str, str, bytes]:
         with _database(path, self.key, "ro") as connection:
