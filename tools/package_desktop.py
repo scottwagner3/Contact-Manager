@@ -342,6 +342,8 @@ def install_smoke():
         for path in sorted(ARTIFACTS.rglob("*")):
             if path.is_file() and path.name != "SHA256SUMS":
                 output.write(f"{sha(path)}  {path.relative_to(ARTIFACTS).as_posix()}\n")
+    print(f"Installer SHA-256: {sha(INSTALLER)}  {INSTALLER.name}")
+    print(f"Installed smoke: {json.dumps(report, sort_keys=True)}")
 
 
 def main():

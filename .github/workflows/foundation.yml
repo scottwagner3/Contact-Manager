@@ -26,7 +26,7 @@ jobs:
             arch: x64
             package: macos-intel
             python: "3.14.11"
-          - os: macos-15
+          - os: macos-26
             arch: arm64
             package: macos-arm64
             python: "3.14.11"
