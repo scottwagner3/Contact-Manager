@@ -70,9 +70,13 @@ python -m tools.benchmark_release 50000
 - [ ] Check the exact package pins, build/runtime toolchain, native crypto advisories, complete attribution and per-platform SBOM. Retain a signed checksum and release manifest. Verify authentication, permissions and recoverability against the actual build handed to testers.
 - [ ] Review the temporarily public repository and build outputs for secrets or real contacts. Return to the intended distribution and repository visibility policy only with owner authorization.
 
-## Milestone 8B prerequisites
+## Milestone 8B development installers
 
-These items are inputs to an approval decision. No installer, signing configuration, account, keys, certificate or purchase was created in 8A.
+The packaging matrix builds unsigned Windows x64 and macOS Intel and Apple Silicon installers for synthetic testing. The macOS applications are ad-hoc signed. Each artifact includes the installer SHA-256, native smoke results, a platform SBOM and dependency notices. The launcher uses the existing OS-backed vault credential path and leaves the vault under the user's profile during program removal. See the PR run for per-platform results. The manual installed, provider, accessibility and production trust gates above still apply. [Installation and recovery](INSTALLATION.md)
+
+## Production signing prerequisites
+
+These items require owner approval before a trusted distribution. Development packaging creates no paid accounts, purchases or production signing credentials.
 
 | Platform | Required inputs | Cost and access checks |
 | --- | --- | --- |
